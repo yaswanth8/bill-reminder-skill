@@ -1,0 +1,478 @@
+<title>Bills & Renewals</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: a due-date board. Stats strip, "needs attention", a 60-day runway, bills by due date, documents with an expiry bar, add form, settings. */
+:root {
+  --bg: #f5f4ef; --surface: #ffffff; --fg: #1c1b19; --muted: #5f5c55; --line: #e0ddd4;
+  --accent: #0f6e6e; --accent-soft: #dcefee; --warn: #9a5b00; --warn-soft: #fbefd8;
+  --bad: #b42318; --bad-soft: #fde8e6; --ok: #1f7a4d; --ok-soft: #e2f3ea;
+  --display: "Instrument Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121312; --surface: #1a1c1b; --fg: #eceae5; --muted: #a39f97; --line: #2d302e;
+  --accent: #5fd0cb; --accent-soft: #163634; --warn: #f2b25c; --warn-soft: #3a2a12;
+  --bad: #ff8a7a; --bad-soft: #3a1915; --ok: #6fd3a0; --ok-soft: #14301f; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121312; --surface: #1a1c1b; --fg: #eceae5; --muted: #a39f97; --line: #2d302e;
+  --accent: #5fd0cb; --accent-soft: #163634; --warn: #f2b25c; --warn-soft: #3a2a12;
+  --bad: #ff8a7a; --bad-soft: #3a1915; --ok: #6fd3a0; --ok-soft: #14301f; color-scheme: dark }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { background: var(--bg); color: var(--fg); font-family: var(--display); font-size: 15px; line-height: 1.5; margin: 0;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 24px 48px }
+main { max-width: 1000px; margin: 0 auto; display: grid; gap: 28px }
+h1 { font-size: 1.9rem; margin: 0; letter-spacing: -0.02em }
+h2 { font-size: 0.95rem; margin: 0; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600 }
+.sub { color: var(--muted); margin: 4px 0 0 }
+.top { display: grid; gap: 16px }
+.totals { display: flex; flex-wrap: wrap; gap: 8px }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-width: 120px; flex: 1 1 120px }
+.stat b { display: block; font-family: var(--mono); font-size: 1.4rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.stat span { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted) }
+.stat.bad b { color: var(--bad) } .stat.warn b { color: var(--warn) }
+.note { padding: 10px 14px; border-radius: 8px; background: var(--warn-soft); border: 1px solid var(--line) }
+.attn { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0 }
+.attn li { display: flex; gap: 10px; align-items: baseline; padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent) }
+.attn li.bad { border-left-color: var(--bad) } .attn li.warn { border-left-color: var(--warn) }
+.attn li span { color: var(--muted); font-size: 0.85rem }
+.runway { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 10px }
+.track { position: relative; height: 70px; border-bottom: 1px solid var(--line) }
+.tick { position: absolute; bottom: -18px; font-size: 0.7rem; color: var(--muted); transform: translateX(-50%); white-space: nowrap; font-family: var(--mono) }
+.dot { position: absolute; bottom: 0; transform: translateX(-50%); display: grid; justify-items: center; gap: 2px; max-width: 90px }
+.dot i { width: 10px; border-radius: 3px 3px 0 0; background: var(--accent); display: block }
+.dot.doc i { background: var(--warn) } .dot.hi { padding-bottom: 0 } .dot.hi small { margin-bottom: 18px } .dot.auto i { opacity: 0.55 }
+.dot small { font-size: 0.68rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 90px }
+.runway-empty { color: var(--muted); font-size: 0.9rem; margin: 0 }
+.list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0 }
+.row { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid;
+  grid-template-columns: 1fr auto; gap: 6px 16px; align-items: center; min-width: 0 }
+.row.over { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad) inset }
+.row.soon { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset }
+.row.act { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn) inset }
+.row.dim { opacity: 0.62 }
+.who { min-width: 0; display: grid; gap: 2px }
+.name { font-weight: 600; font-size: 1.02rem; overflow-wrap: anywhere }
+.meta { font-size: 0.8rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px }
+.cost { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums }
+.cost b { font-size: 1.15rem; display: block }
+.cost span { font-size: 0.76rem; color: var(--muted) }
+.bar { grid-column: 1 / -1; position: relative; height: 8px; border-radius: 999px; background: var(--line); overflow: hidden }
+.bar i { position: absolute; inset: 0 auto 0 0; background: var(--ok); border-radius: 999px }
+.bar.act i { background: var(--warn) } .bar.bad i { background: var(--bad) }
+.bar b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--fg); opacity: 0.6 }
+.pill { font-size: 0.7rem; padding: 1px 8px; border-radius: 999px; font-weight: 600; background: var(--accent-soft); color: var(--accent); font-family: var(--display) }
+.pill.warn { background: var(--warn-soft); color: var(--warn) } .pill.bad { background: var(--bad-soft); color: var(--bad) }
+.pill.ok { background: var(--ok-soft); color: var(--ok) } .pill.mute { background: var(--line); color: var(--muted) }
+.actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center }
+button { font: inherit; font-size: 0.8rem; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); padding: 5px 10px; cursor: pointer }
+button:hover { border-color: var(--accent) }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600 }
+button.danger { color: var(--bad) }
+button:disabled { opacity: 0.5; cursor: default }
+button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+input, select { font: inherit; font-size: 0.9rem; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 7px 9px; min-width: 0; width: 100%; height: 38px }
+input.num { font-family: var(--mono) }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 12px }
+.kind { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: fit-content }
+.kind button { border: 0; border-radius: 0; padding: 6px 14px }
+.kind button[aria-pressed="true"] { background: var(--accent); color: var(--surface); font-weight: 600 }
+.form { display: grid; grid-template-columns: 2fr 1fr 1fr 1.2fr 1.2fr auto; gap: 8px; align-items: end }
+.form.doc { grid-template-columns: 2fr 1.4fr 1.2fr 1fr auto }
+.settings { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end }
+label { display: grid; gap: 4px; font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; min-width: 0 }
+label.check { display: flex; align-items: center; gap: 6px; height: 38px; text-transform: none; letter-spacing: 0; font-size: 0.85rem }
+label.check input { width: auto; height: auto }
+.edit { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 8px; align-items: end }
+.empty { border: 1px dashed var(--line); border-radius: 10px; padding: 24px; text-align: center; color: var(--muted) }
+.empty code, .hint code { font-family: var(--mono); background: var(--bg); padding: 1px 5px; border-radius: 4px; color: var(--fg) }
+.hint { font-size: 0.82rem; color: var(--muted); margin: 0 }
+.toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 8px; font-size: 0.85rem }
+@media (max-width: 760px) {
+  .form, .form.doc, .settings, .edit { grid-template-columns: 1fr 1fr } .form label:first-child { grid-column: 1 / -1 }
+  .row { grid-template-columns: 1fr } .cost { text-align: left } .dot small { max-width: 52px; font-size: 0.62rem } }
+</style>
+
+<main>
+  <header class="top">
+    <div>
+      <h1>Bills &amp; Renewals</h1>
+      <p class="sub">What's due, what's late, and when to start each renewal. Claude never pays or files anything for you.</p>
+    </div>
+    <div class="totals" aria-live="polite">
+      <div class="stat" id="st-over"><b id="s-over">0</b><span>Overdue</span></div>
+      <div class="stat"><b id="s-week">0</b><span>Due in 7 days</span></div>
+      <div class="stat"><b id="s-cash">–</b><span>Needed next 30 days</span></div>
+      <div class="stat" id="st-docs"><b id="s-docs">0</b><span>Renewals to start</span></div>
+    </div>
+  </header>
+
+  <div class="note" id="status" hidden></div>
+
+  <section aria-labelledby="h-attn" style="display:grid;gap:10px" id="attn-sec" hidden>
+    <h2 id="h-attn">Needs attention</h2>
+    <ul class="attn" id="attn"></ul>
+  </section>
+
+  <section class="runway" aria-labelledby="h-run">
+    <h2 id="h-run">Next 60 days</h2>
+    <div class="track" id="track" role="img" aria-label="Upcoming due dates"></div>
+    <div style="height:14px"></div>
+    <p class="runway-empty" id="run-empty" hidden>Nothing due in the next 60 days.</p>
+  </section>
+
+  <section aria-labelledby="h-bills" style="display:grid;gap:12px">
+    <h2 id="h-bills">Bills</h2>
+    <ul class="list" id="bills"></ul>
+    <div class="empty" id="bills-empty">
+      <p><strong>No bills yet.</strong> Add one below, or tell Claude: <code>rent 1850 on the 1st, electric around 90 on the 15th, car insurance 612 every 6 months, autopay</code>.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-docs" style="display:grid;gap:12px">
+    <h2 id="h-docs">Documents &amp; renewals</h2>
+    <ul class="list" id="docs"></ul>
+    <div class="empty" id="docs-empty">
+      <p><strong>No documents yet.</strong> Add passports, visas, EAD or green cards, licenses, registrations or a lease, with the expiry date. The bar shows when to start renewing.</p>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-add">
+    <h2 id="h-add">Add</h2>
+    <div class="kind" role="group" aria-label="What to add">
+      <button type="button" id="k-bill" aria-pressed="true">Bill</button>
+      <button type="button" id="k-doc" aria-pressed="false">Document</button>
+    </div>
+    <form class="form" id="add-bill">
+      <label>Name<input id="b-name" required placeholder="Rent" maxlength="60"></label>
+      <label>Amount<input id="b-amt" class="num" type="number" min="0" step="0.01" placeholder="Varies"></label>
+      <label>Every<select id="b-cycle"><option value="monthly">Month</option><option value="once">Once</option><option value="yearly">Year</option><option value="quarterly">3 months</option><option value="semiannual">6 months</option><option value="biweekly">2 weeks</option><option value="weekly">Week</option></select></label>
+      <label>Next due<input id="b-due" type="date" required></label>
+      <label class="check"><input id="b-auto" type="checkbox"> Autopay</label>
+      <button class="primary" type="submit" id="b-btn">Add</button>
+    </form>
+    <form class="form doc" id="add-doc" hidden>
+      <label>Name<input id="d-name" required placeholder="Passport" maxlength="60"></label>
+      <label>Type<select id="d-type"></select></label>
+      <label>Expires<input id="d-due" type="date" required></label>
+      <label>Start days before<input id="d-lead" class="num" type="number" min="0" max="730" step="1" placeholder="Auto"></label>
+      <button class="primary" type="submit" id="d-btn">Add</button>
+    </form>
+  </section>
+
+  <section class="panel" aria-labelledby="h-set">
+    <h2 id="h-set">Settings</h2>
+    <form class="settings" id="set-form">
+      <label>Currency<input id="t-cur" maxlength="3" placeholder="USD"></label>
+      <label>Remind days before<input id="t-remind" class="num" type="number" min="0" max="30" step="1" placeholder="3"></label>
+      <button type="submit" id="t-btn">Save</button>
+    </form>
+    <p class="hint">No card, account, passport or case numbers are stored here. Renewal lead times are planning defaults, not legal advice: check the official page for your document.</p>
+  </section>
+</main>
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let db = null, items = [], settings = {}, canWrite = true, editing = null;
+  // Same defaults as scripts/bills.py LEAD.
+  const LEAD = { passport: 270, visa: 90, 'i-94': 180, h1b: 180, status: 180, ead: 180, opt: 90, 'stem-opt': 90, 'green-card': 180,
+    'drivers-license': 60, 'state-id': 60, 'vehicle-registration': 30, insurance: 30, lease: 90, 'professional-license': 60, other: 30 };
+  const DOC_LABEL = { passport: 'Passport', visa: 'Visa stamp', 'i-94': 'I-94', h1b: 'H-1B', status: 'Status / extension', ead: 'EAD', opt: 'OPT', 'stem-opt': 'STEM OPT',
+    'green-card': 'Green card', 'drivers-license': "Driver's license", 'state-id': 'State ID', 'vehicle-registration': 'Vehicle registration',
+    insurance: 'Insurance policy', lease: 'Lease', 'professional-license': 'Professional license', other: 'Other' };
+  $('d-type').innerHTML = Object.keys(LEAD).map(k => `<option value="${k}">${DOC_LABEL[k]}</option>`).join('');
+
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e };
+  const toast = (m) => { const t = $('toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2600) };
+  const status = (m) => { $('status').textContent = m || ''; $('status').hidden = !m };
+  const fmt = (n, cur) => {
+    if (typeof n !== 'number' || !isFinite(n)) return 'varies';
+    try { return new Intl.NumberFormat(undefined, { style: 'currency', currency: cur || settings.currency || 'USD' }).format(n) } catch { return n.toFixed(2) }
+  };
+  const safeUrl = (u) => (typeof u === 'string' && u.startsWith('https://')) ? u : null;
+  const today = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()) };
+  const parse = (s) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || ''); return m ? new Date(+m[1], m[2] - 1, +m[3]) : null };
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const days = (a, b) => Math.round((b - a) / 86400000);
+  const short = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const long = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'item';
+  const remindDays = (b) => Number.isFinite(+b.remindDays) && b.remindDays !== null && b.remindDays !== '' ? +b.remindDays : (Number.isFinite(+settings.remindDays) && settings.remindDays !== '' && settings.remindDays != null ? +settings.remindDays : 3);
+  const amt = (b) => (b.amount === null || b.amount === undefined || b.amount === '' || !isFinite(+b.amount)) ? null : +b.amount;
+
+  function cycle(c) {
+    c = String(c || 'once').toLowerCase();
+    const map = { once: ['o', 0], weekly: ['d', 7], biweekly: ['d', 14], monthly: ['m', 1], quarterly: ['m', 3], semiannual: ['m', 6], yearly: ['m', 12], annual: ['m', 12] };
+    if (map[c]) return map[c];
+    const m = /every (\d+) (day|week|month|year)s?/.exec(c);
+    if (m) return { day: ['d', +m[1]], week: ['d', 7 * m[1]], month: ['m', +m[1]], year: ['m', 12 * m[1]] }[m[2]];
+    return ['o', 0];
+  }
+  function step(d, c, anchor) {
+    const [k, n] = c;
+    if (k === 'd') return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    if (k === 'o') return null;
+    const y = d.getFullYear(), m = d.getMonth() + n, last = new Date(y, m + 1, 0).getDate();
+    return new Date(y, m, Math.min(anchor, last));
+  }
+  const cycLabel = (c) => { const [k, n] = cycle(c); return k === 'o' ? 'once' : k === 'm' ? (n === 1 ? 'monthly' : n === 12 ? 'yearly' : `every ${n} months`) : (n === 7 ? 'weekly' : n === 14 ? 'every 2 weeks' : `every ${n} days`) };
+  // Same rule as scripts/bills.py: autopay bills roll forward past today; others stay put and show as overdue.
+  function dueOf(b) {
+    let d = parse(b.due); if (!d) return null;
+    const c = cycle(b.cycle), anchor = +b.dueDay || d.getDate(), t = today();
+    if (b.autopay && c[0] !== 'o') for (let i = 0; d < t && i < 600; i++) d = step(d, c, anchor);
+    return d;
+  }
+  function docState(x) {
+    const exp = parse(x.due); if (!exp) return null;
+    const lead = +x.leadDays || LEAD[x.docType] || 30, start = new Date(exp.getFullYear(), exp.getMonth(), exp.getDate() - lead), t = today();
+    const left = days(t, exp);
+    let s = 'ok';
+    if (x.status === 'filed') s = 'filed'; else if (left < 0) s = 'expired'; else if (t >= start) s = 'act'; else if (days(t, start) <= 60) s = 'plan';
+    return { exp, start, lead, left, s };
+  }
+  const bills = () => items.filter(i => i.kind !== 'document');
+  const docs = () => items.filter(i => i.kind === 'document');
+
+  function render() {
+    const t = today(), h30 = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 30), h60 = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 60);
+    const active = bills().filter(b => (b.status || 'active') === 'active');
+    const attn = [];
+    let over = 0, week = 0, docsAct = 0; const cash = {}; const marks = [];
+    for (const b of active) {
+      const d = dueOf(b); if (!d) continue; const cur = b.currency || settings.currency || 'USD';
+      const c = cycle(b.cycle), anchor = +b.dueDay || d.getDate();
+      if (d < t) { over++; attn.push({ cls: 'bad', t: `${b.name}: ${fmt(amt(b), cur)} was due ${short(d)}`, s: `${days(d, t)} days late`, k: 0, d }); (cash[cur] ??= { v: 0, u: 0 }); amt(b) == null ? cash[cur].u++ : cash[cur].v += amt(b); continue }
+      if (days(t, d) <= 7) week++;
+      if (days(t, d) <= remindDays(b)) attn.push({ cls: '', t: `${b.name}: ${fmt(amt(b), cur)} due ${days(t, d) === 0 ? 'today' : short(d)}`, s: b.autopay ? 'autopay: make sure the money is there' : `in ${days(t, d)} days`, k: 1, d });
+      for (let x = d, i = 0; x && x <= h60 && i < 60; x = step(x, c, anchor), i++) {
+        marks.push({ d: x, name: b.name, cls: b.autopay ? 'auto' : '' });
+        if (x <= h30) { (cash[cur] ??= { v: 0, u: 0 }); amt(b) == null ? cash[cur].u++ : cash[cur].v += amt(b) }
+      }
+    }
+    for (const x of docs().filter(x => ['active', 'filed', undefined].includes(x.status))) {
+      const st = docState(x); if (!st) continue;
+      if (st.s === 'expired') { attn.push({ cls: 'bad', t: `${x.name} expired ${long(st.exp)}`, s: 'check what this means for you today', k: 0, d: st.exp }); docsAct++ }
+      else if (st.s === 'act') { attn.push({ cls: 'warn', t: `Start renewing ${x.name}`, s: `expires ${long(st.exp)}, ${st.left} days left`, k: 2, d: st.exp }); docsAct++ }
+      else if (st.s === 'filed' && st.left <= 30) attn.push({ cls: 'warn', t: `${x.name} renewal still pending`, s: `expires ${long(st.exp)}: plan for a gap`, k: 2, d: st.exp });
+      if (st.s !== 'filed') { if (st.start >= t && st.start <= h60) marks.push({ d: st.start, name: 'Start ' + x.name, cls: 'doc' }); if (st.exp >= t && st.exp <= h60) marks.push({ d: st.exp, name: x.name + ' expires', cls: 'doc' }) }
+    }
+    $('s-over').textContent = over; $('st-over').className = 'stat' + (over ? ' bad' : '');
+    $('s-week').textContent = week;
+    const cs = Object.entries(cash);
+    $('s-cash').textContent = cs.length ? cs.map(([c, v]) => fmt(v.v, c) + (v.u ? ' +' : '')).join(' · ') : fmt(0);
+    $('s-cash').title = cs.some(([, v]) => v.u) ? '+ bills with no fixed amount' : '';
+    $('s-docs').textContent = docsAct; $('st-docs').className = 'stat' + (docsAct ? ' warn' : '');
+
+    attn.sort((a, b) => a.k - b.k || a.d - b.d);
+    $('attn-sec').hidden = !attn.length; $('attn').replaceChildren(...attn.map(a => { const li = el('li', a.cls); li.append(el('strong', null, a.t), el('span', null, a.s)); return li }));
+
+    // Runway
+    const track = $('track'); track.replaceChildren();
+    const w = 60; for (const off of [0, 15, 30, 45, 60]) { const tk = el('span', 'tick', off === 0 ? 'Today' : short(new Date(t.getFullYear(), t.getMonth(), t.getDate() + off))); tk.style.left = (off / w * 100) + '%'; track.append(tk) }
+    const byDay = {};
+    for (const m of marks.sort((a, b) => a.d - b.d)) { const k = days(t, m.d); (byDay[k] ??= []).push(m) }
+    let n = 0;
+    for (const [k, ms] of Object.entries(byDay).sort((a, b) => a[0] - b[0])) {
+      const dot = el('div', 'dot ' + ms[0].cls + (n++ % 2 ? ' hi' : '')); dot.style.left = `calc(${(+k / w) * 100}% )`;
+      const bar = el('i'); bar.style.height = Math.min(44, 14 + 10 * ms.length) + 'px';
+      dot.title = ms.map(m => `${short(m.d)}: ${m.name}`).join('\n');
+      dot.append(el('small', null, ms.length > 1 ? `${ms[0].name} +${ms.length - 1}` : ms[0].name), bar); track.append(dot);
+    }
+    $('run-empty').hidden = marks.length > 0;
+
+    // Bills list
+    const bl = bills().slice().sort((a, b) => ((a.status || 'active') !== 'active') - ((b.status || 'active') !== 'active') || (dueOf(a) || 0) - (dueOf(b) || 0));
+    $('bills').replaceChildren(...bl.map(billRow)); $('bills-empty').hidden = bl.length > 0;
+    const dl = docs().slice().sort((a, b) => (['done', 'archived'].includes(a.status)) - (['done', 'archived'].includes(b.status)) || (parse(a.due) || 0) - (parse(b.due) || 0));
+    $('docs').replaceChildren(...dl.map(docRow)); $('docs-empty').hidden = dl.length > 0;
+  }
+
+  function actions(li, x) {
+    const acts = el('div', 'actions');
+    const btn = (label, fn, cls) => { const b = el('button', cls, label); b.type = 'button'; b.onclick = fn; acts.append(b); return b };
+    li.append(acts); return { acts, btn };
+  }
+  function removeBtn(btn, x) {
+    const rm = btn('Remove', null, 'danger');
+    rm.onclick = () => rm.replaceWith(confirmBox(async () => { try { await db.doc('items/' + x.id).delete(); toast('Removed') } catch { toast('Could not remove. Try again.') } }));
+  }
+
+  function billRow(b) {
+    const t = today(), d = dueOf(b), st = b.status || 'active', cur = b.currency || settings.currency || 'USD';
+    const live = st === 'active';
+    const li = el('li', 'row');
+    if (!live) li.classList.add('dim'); else if (d && d < t) li.classList.add('over'); else if (d && days(t, d) <= remindDays(b)) li.classList.add('soon');
+    const who = el('div', 'who'); who.append(el('div', 'name', b.name));
+    const meta = el('div', 'meta');
+    if (d) meta.append(el('span', null, (live ? (d < t ? 'was due ' : 'due ') : 'last due ') + long(d)));
+    meta.append(el('span', null, cycLabel(b.cycle)));
+    if (b.category) meta.append(el('span', null, b.category));
+    if (live && d && d < t) meta.append(el('span', 'pill bad', `${days(d, t)} days late`));
+    else if (live && d) meta.append(el('span', 'pill' + (days(t, d) <= remindDays(b) ? '' : ' mute'), days(t, d) === 0 ? 'today' : `in ${days(t, d)} days`));
+    if (b.autopay) meta.append(el('span', 'pill ok', 'autopay'));
+    if (st === 'paid') meta.append(el('span', 'pill ok', 'paid'));
+    if (st === 'archived') meta.append(el('span', 'pill mute', 'archived'));
+    if (b.lastPaid) meta.append(el('span', null, 'paid ' + long(parse(b.lastPaid))));
+    who.append(meta);
+    const cost = el('div', 'cost'); cost.append(el('b', null, fmt(amt(b), cur))); li.append(who, cost);
+    if (!canWrite) return li;
+    const { btn, acts } = actions(li, b);
+    if (live) btn('Mark paid', () => markPaid(b), 'primary');
+    btn('Edit', () => { editing = editing === b.id ? null : b.id; render() });
+    if (live) btn('Archive', () => patch(b.id, { status: 'archived' }, 'Archived'));
+    else btn('Restore', () => patch(b.id, { status: 'active' }, 'Restored'));
+    const url = safeUrl(b.payUrl);
+    if (url) { const a = el('a', null, 'Pay page'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.style.fontSize = '0.8rem'; a.style.color = 'var(--accent)'; acts.append(a) }
+    removeBtn(btn, b);
+    if (editing === b.id) li.append(billEditor(b));
+    return li;
+  }
+
+  function docRow(x) {
+    const st = docState(x), t = today(); const li = el('li', 'row');
+    const done = ['done', 'archived'].includes(x.status);
+    if (done) li.classList.add('dim'); else if (st && (st.s === 'expired')) li.classList.add('over'); else if (st && (st.s === 'act' || (st.s === 'filed' && st.left <= 30))) li.classList.add('act');
+    const who = el('div', 'who'); who.append(el('div', 'name', x.name));
+    const meta = el('div', 'meta');
+    meta.append(el('span', null, DOC_LABEL[x.docType] || 'Document'));
+    if (st) {
+      meta.append(el('span', null, 'start by ' + long(st.start)));
+      const map = { expired: ['bad', 'expired'], act: ['warn', 'start now'], plan: ['', `start in ${days(t, st.start)} days`], ok: ['ok', 'fine for now'], filed: ['', x.filedOn ? 'filed ' + short(parse(x.filedOn)) : 'renewal filed'] };
+      if (!done) { const [c, txt] = map[st.s]; meta.append(el('span', 'pill ' + c, txt)) }
+    }
+    if (x.status === 'done') meta.append(el('span', 'pill ok', 'renewed'));
+    if (x.status === 'archived') meta.append(el('span', 'pill mute', 'archived'));
+    who.append(meta);
+    const cost = el('div', 'cost');
+    if (st) { cost.append(el('b', null, long(st.exp))); cost.append(el('span', null, st.left >= 0 ? `expires in ${st.left} days` : `expired ${-st.left} days ago`)) }
+    li.append(who, cost);
+    if (st && !done) {
+      // Bar spans from (start-by - lead) to expiry; the marker is the start-by date.
+      const span = st.lead * 2, from = new Date(st.exp.getFullYear(), st.exp.getMonth(), st.exp.getDate() - span);
+      const pct = Math.max(0, Math.min(100, days(from, t) / span * 100));
+      const bar = el('div', 'bar' + (st.s === 'expired' ? ' bad' : st.s === 'act' || st.s === 'filed' ? ' act' : ''));
+      bar.setAttribute('role', 'img'); bar.setAttribute('aria-label', `${Math.max(st.left, 0)} days left; renewal window starts ${long(st.start)}`);
+      const fill = el('i'); fill.style.width = pct + '%'; const mk = el('b'); mk.style.left = '50%'; bar.append(fill, mk); li.append(bar);
+    }
+    if (!canWrite) return li;
+    const { btn } = actions(li, x);
+    if (!done && x.status !== 'filed') btn('Renewal filed', () => patch(x.id, { status: 'filed', filedOn: iso(t) }, 'Marked as filed'), 'primary');
+    if (!done) btn('Got the new one', () => { editing = x.id; render(); toast('Enter the new expiry date') });
+    btn('Edit', () => { editing = editing === x.id ? null : x.id; render() });
+    if (!done) btn('Archive', () => patch(x.id, { status: 'archived' }, 'Archived')); else btn('Restore', () => patch(x.id, { status: 'active' }, 'Restored'));
+    removeBtn(btn, x);
+    if (editing === x.id) li.append(docEditor(x));
+    return li;
+  }
+
+  function confirmBox(onYes) {
+    const box = el('span', 'actions'); box.style.gridColumn = 'auto';
+    box.append(el('span', 'hint', 'Remove it?'));
+    const y = el('button', 'danger', 'Yes, remove'); y.type = 'button'; y.onclick = onYes;
+    const n = el('button', null, 'Keep'); n.type = 'button'; n.onclick = render;
+    box.append(y, n); return box;
+  }
+
+  function form(fields) {
+    const f = el('form', 'edit'); const out = {};
+    for (const [k, label, input] of fields) { const l = el('label', null, label); l.append(input); f.append(l); out[k] = input }
+    const save = el('button', 'primary', 'Save'); save.type = 'submit'; f.append(save); return [f, out];
+  }
+  const inp = (type, value, extra = {}) => Object.assign(el('input', type === 'number' ? 'num' : null), { type, value: value ?? '', ...extra });
+
+  function billEditor(b) {
+    const [f, i] = form([
+      ['amt', 'Amount', inp('number', b.amount, { min: 0, step: '0.01', placeholder: 'Varies' })],
+      ['due', 'Next due', inp('date', (b.due || '').slice(0, 10))],
+      ['rd', 'Remind days before', inp('number', b.remindDays, { min: 0, max: 30, step: 1, placeholder: String(remindDays({})) })],
+      ['url', 'Pay page (https)', inp('url', b.payUrl, { placeholder: 'https://' })],
+    ]);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const a = parseFloat(i.amt.value), r = parseInt(i.rd.value, 10), d = parse(i.due.value);
+      const p = { amount: isFinite(a) ? a : null, remindDays: isFinite(r) ? r : null, payUrl: safeUrl(i.url.value.trim()) };
+      if (d) Object.assign(p, { due: iso(d), dueDay: d.getDate() });
+      editing = null; await patch(b.id, p, 'Saved');
+    };
+    return f;
+  }
+  function docEditor(x) {
+    const [f, i] = form([
+      ['due', 'Expires', inp('date', (x.due || '').slice(0, 10))],
+      ['lead', 'Start days before', inp('number', x.leadDays, { min: 0, max: 730, step: 1, placeholder: String(LEAD[x.docType] || 30) })],
+      ['notes', 'Notes', inp('text', x.notes, { maxLength: 140 })],
+    ]);
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const d = parse(i.due.value), l = parseInt(i.lead.value, 10);
+      const p = { leadDays: isFinite(l) ? l : null, notes: i.notes.value.slice(0, 140) };
+      if (d) {
+        p.due = iso(d); const lead = p.leadDays || LEAD[x.docType] || 30; p.startBy = iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - lead));
+        if (d.getTime() !== (parse(x.due) || 0).valueOf()) Object.assign(p, { status: 'active', filedOn: null });
+      }
+      editing = null; await patch(x.id, p, 'Saved');
+    };
+    return f;
+  }
+
+  async function patch(id, p, msg) {
+    try { await db.doc('items/' + id).update({ ...p, updated: new Date().toISOString() }); if (msg) toast(msg) }
+    catch { toast('Could not save. Try again.') }
+  }
+  async function markPaid(b) {
+    const c = cycle(b.cycle), t = today(), d = parse(b.due);
+    if (!d) return;
+    if (c[0] === 'o') return patch(b.id, { status: 'paid', lastPaid: iso(t) }, 'Marked paid');
+    const n = step(d, c, +b.dueDay || d.getDate());
+    return patch(b.id, { lastPaid: iso(t), due: iso(n) }, `Paid. Next due ${long(n)}`);
+  }
+  const uniqueId = (name) => { let id = slug(name), i = 2; const ids = new Set(items.map(x => x.id)); while (ids.has(id)) id = slug(name) + '-' + i++; return id };
+
+  $('k-bill').onclick = () => { $('k-bill').setAttribute('aria-pressed', 'true'); $('k-doc').setAttribute('aria-pressed', 'false'); $('add-bill').hidden = false; $('add-doc').hidden = true };
+  $('k-doc').onclick = () => { $('k-doc').setAttribute('aria-pressed', 'true'); $('k-bill').setAttribute('aria-pressed', 'false'); $('add-doc').hidden = false; $('add-bill').hidden = true };
+  $('add-bill').onsubmit = async (e) => {
+    e.preventDefault(); if (!db) return;
+    const name = $('b-name').value.trim(), d = parse($('b-due').value), a = parseFloat($('b-amt').value);
+    if (!name || !d) return;
+    const doc = { kind: 'bill', name, amount: isFinite(a) ? a : null, currency: settings.currency || 'USD', cycle: $('b-cycle').value,
+      due: iso(d), dueDay: d.getDate(), autopay: $('b-auto').checked, category: null, status: 'active', remindDays: null, lastPaid: null,
+      payUrl: null, notes: '', updated: new Date().toISOString() };
+    try { await db.doc('items/' + uniqueId(name)).set(doc); $('add-bill').reset(); toast('Added') } catch { toast('Could not add. Try again.') }
+  };
+  $('add-doc').onsubmit = async (e) => {
+    e.preventDefault(); if (!db) return;
+    const name = $('d-name').value.trim(), d = parse($('d-due').value), l = parseInt($('d-lead').value, 10), type = $('d-type').value;
+    if (!name || !d) return;
+    const lead = isFinite(l) ? l : LEAD[type];
+    const doc = { kind: 'document', name, docType: type, due: iso(d), leadDays: isFinite(l) ? l : null,
+      startBy: iso(new Date(d.getFullYear(), d.getMonth(), d.getDate() - lead)), status: 'active', filedOn: null, notes: '', updated: new Date().toISOString() };
+    try { await db.doc('items/' + uniqueId(name)).set(doc); $('add-doc').reset(); toast('Added') } catch { toast('Could not add. Try again.') }
+  };
+  $('set-form').onsubmit = async (e) => {
+    e.preventDefault(); if (!db) return;
+    const cur = $('t-cur').value.trim().toUpperCase(), r = parseInt($('t-remind').value, 10);
+    const next = { currency: /^[A-Z]{3}$/.test(cur) ? cur : (settings.currency || 'USD'), remindDays: isFinite(r) ? r : 3 };
+    try { await db.doc('meta/settings').set({ ...settings, ...next }); toast('Settings saved') } catch { toast('Could not save settings.') }
+  };
+  function fillSettings() { if (document.activeElement && document.activeElement.closest('#set-form')) return; $('t-cur').value = settings.currency ?? ''; $('t-remind').value = settings.remindDays ?? '' }
+
+  render();
+  (async () => {
+    const api = window.claude && window.claude.use ? window.claude.use : null;
+    try { db = api ? await api('db') : null } catch { db = null }
+    if (!db) { status('Open this page in Claude to see your bills and renewals.'); canWrite = false; ['b-btn', 'd-btn', 't-btn'].forEach(id => $(id).disabled = true); return }
+    try { const user = await api('user'); const c = await user?.can?.('data.write'); if (c === false) { canWrite = false; $('add-bill').closest('section').hidden = true; $('set-form').closest('section').hidden = true; render() } } catch {}
+    let loaded = false; const timer = setTimeout(() => { if (!loaded) status('Your list can’t be reached yet. It will appear when the connection returns.') }, 10000);
+    db.collection('items').onSnapshot((snap) => {
+      if (!snap.metadata.fromCache) { loaded = true; clearTimeout(timer); status('') }
+      items = snap.docs.map(d => ({ id: d.id, ...d.data() })); render();
+    }, () => { clearTimeout(timer); status('The list stopped updating. Reload the page to reconnect.') });
+    db.doc('meta/settings').onSnapshot((s) => { settings = s.exists ? { ...s.data() } : {}; fillSettings(); render() }, () => {});
+  })();
+})();
+</script>

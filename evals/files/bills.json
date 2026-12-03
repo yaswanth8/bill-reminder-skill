@@ -1,0 +1,13 @@
+{
+ "items": [
+  {"id": "rent", "kind": "bill", "name": "Rent", "amount": 1850, "currency": "USD", "cycle": "monthly", "due": "2026-12-01", "category": "housing"},
+  {"id": "electric", "kind": "bill", "name": "Electric", "amount": "varies", "currency": "USD", "cycle": "monthly", "due": "2026-12-15", "category": "utilities"},
+  {"id": "car-insurance", "kind": "bill", "name": "Car insurance", "amount": 612, "currency": "USD", "cycle": "every 6 months", "due": "2026-12-20", "autopay": true, "category": "insurance"},
+  {"id": "phone", "kind": "bill", "name": "Phone", "amount": 45, "currency": "USD", "cycle": "monthly", "due": "2026-11-10", "autopay": true, "category": "phone/internet"},
+  {"id": "chase-card", "kind": "bill", "name": "Chase card", "amount": 340.12, "currency": "USD", "cycle": "monthly", "due": "2026-12-22", "category": "credit-card"},
+  {"id": "ead", "kind": "document", "name": "EAD card", "docType": "ead", "due": "2027-04-20"},
+  {"id": "passport", "kind": "document", "name": "Passport", "docType": "passport", "due": "2029-06-30"},
+  {"id": "lease", "kind": "document", "name": "Apartment lease", "docType": "lease", "due": "2027-03-15"}
+ ],
+ "settings": {"currency": "USD", "remindDays": 3}
+}

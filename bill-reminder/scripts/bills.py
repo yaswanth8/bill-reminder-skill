@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Work out what is due, overdue or expiring in a list of bills and documents.
+
+Usage:
+    python3 bills.py items.json [--today YYYY-MM-DD] [--days 30] [--md]
+    python3 bills.py items.json --paid ID [--on YYYY-MM-DD]     mark one bill paid, move it to its next due date
+    python3 bills.py items.json --ics reminders.ics             also write a calendar file with alerts
+
+items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds of item:
+
+  A bill (money due on a date, once or on a cycle):
+    {"id": "rent", "kind": "bill", "name": "Rent", "amount": 1850, "currency": "USD",
+     "cycle": "monthly",            # once | weekly | biweekly | monthly | quarterly | semiannual | yearly | "every N months"
+     "due": "2026-12-01",           # the next date it is due
+     "autopay": false,              # true: it pays itself, so a past date just rolls forward
+     "category": "housing", "remindDays": 5, "lastPaid": "2026-11-01", "payUrl": "https://..."}
+  amount may be missing or "varies" (a utility bill): it is still tracked, just not summed.
+
+  A document or renewal (something that expires and takes time to renew):
+    {"id": "ead", "kind": "document", "name": "EAD card", "docType": "ead",
+     "due": "2027-04-20",           # the expiry date
+     "leadDays": 180,               # start this many days before; defaults by docType (see LEAD)
+     "status": "active",            # active | filed (renewal sent, waiting) | done | archived
+     "filedOn": null, "notes": ""}
+
+settings (optional): {"currency": "USD", "remindDays": 3}
+
+Prints JSON (or Markdown with --md):
+  items      every item, with recurring autopay bills rolled past today and startBy added to documents;
+             save these back so the dashboard stays current
+  overdue    bills past their due date and not marked paid (never rolled forward on their own)
+  autopaid   autopay bills whose date passed since the last check (worth matching to the statement)
+  upcoming   bill due dates within --days, soonest first (every occurrence, so weekly bills repeat)
+  cash       per currency: overdue bills plus the bills in that window (items with no amount are counted in "unknown")
+  documents  documents that need attention: expired, act-now (inside the lead time), plan (lead time
+             starts within 60 days) or filed-pending; soonest first
+  remind     the short list a reminder should mention today: overdue, due within remindDays, act-now documents
+
+Pure standard library, no network. Bad rows are reported under "skipped", never fatal.
+"""
+import calendar
+import json
+import re
+import sys
+from datetime import date, datetime, timedelta, timezone
+
+# Days before expiry to start a renewal, by document type. These are planning defaults,
+# not legal advice; references/documents.md explains each and links the official source.
+LEAD = {
+    "passport": 270,             # many countries want 6+ months validity left; routine renewal takes weeks
+    "visa": 90,                  # the visa stamp: only matters for travel and re-entry
+    "i-94": 180, "h1b": 180, "status": 180,   # an extension can be filed up to 6 months ahead
+    "ead": 180,                  # renewals can be filed 180 days ahead; most no longer get an automatic extension
+    "opt": 90, "stem-opt": 90,   # STEM OPT can be filed up to 90 days before the OPT EAD ends
+    "green-card": 180,           # I-90 within 6 months of expiry
+    "drivers-license": 60, "state-id": 60,
+    "vehicle-registration": 30, "insurance": 30, "lease": 90,
+    "professional-license": 60, "other": 30,
+}
+PLAN_AHEAD = 60  # a document shows as "plan" this many days before its start-by date
+LIVE_DOC = ("active", "filed")
+CYCLE_MONTHS = {"monthly": 1, "quarterly": 3, "semiannual": 6, "yearly": 12}
+CYCLE_DAYS = {"weekly": 7, "biweekly": 14}
+ALIASES = {"month": "monthly", "mo": "monthly", "annual": "yearly", "annually": "yearly", "year": "yearly",
+           "yr": "yearly", "week": "weekly", "fortnightly": "biweekly", "every 2 weeks": "biweekly",
+           "every 3 months": "quarterly", "every 6 months": "semiannual", "half-yearly": "semiannual",
+           "every month": "monthly", "every year": "yearly", "one-time": "once", "one time": "once", "": "once"}
+DOC_ALIASES = {"h-1b": "h1b", "h1-b": "h1b", "i94": "i-94", "greencard": "green-card", "pr card": "green-card",
+               "dl": "drivers-license", "driver's license": "drivers-license", "drivers license": "drivers-license",
+               "driving licence": "drivers-license", "work permit": "ead", "stem opt": "stem-opt",
+               "registration": "vehicle-registration", "car registration": "vehicle-registration"}
+
+
+def cycle_of(raw):
+    """('once', 0), ('days', 7) or ('months', 3); None if unknown."""
+    c = ALIASES.get(str(raw or "").strip().lower(), str(raw or "").strip().lower())
+    if c == "once":
+        return ("once", 0)
+    if c in CYCLE_DAYS:
+        return ("days", CYCLE_DAYS[c])
+    if c in CYCLE_MONTHS:
+        return ("months", CYCLE_MONTHS[c])
+    m = re.fullmatch(r"every (\d+) (day|week|month|year)s?", c)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        return {"day": ("days", n), "week": ("days", 7 * n), "month": ("months", n), "year": ("months", 12 * n)}[unit]
+    return None
+
+
+def add_months(d, months, anchor_day):
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    return date(y, m, min(anchor_day, calendar.monthrange(y, m)[1]))
+
+
+def step(d, cyc, anchor):
+    kind, n = cyc
+    return d + timedelta(days=n) if kind == "days" else add_months(d, n, anchor)
+
+
+def parse_date(s):
+    try:
+        return date.fromisoformat(str(s)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def amount_of(v):
+    try:
+        return round(float(str(v).replace(",", "")), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def money(cur, v):
+    return f"{cur} {v:,.2f}".strip()
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", str(s or "").lower()).strip("-")[:40] or "item"
+
+
+def doc_type(raw):
+    t = str(raw or "other").strip().lower()
+    t = DOC_ALIASES.get(t, t)
+    return t if t in LEAD else "other"
+
+
+def normalise(raw, settings):
+    """Return (item, cycle) or (None, reason)."""
+    it = dict(raw)
+    if not it.get("name"):
+        return None, "needs a name"
+    kind = str(it.get("kind") or ("document" if it.get("docType") or it.get("expires") else "bill")).lower()
+    it["kind"] = "document" if kind.startswith("doc") or kind in ("renewal", "expiry") else "bill"
+    it["id"] = it.get("id") or slug(it["name"])
+    if not it.get("due") and it.get("expires"):
+        it["due"] = it.pop("expires")
+    if not parse_date(it.get("due")):
+        return None, "needs a due (or expiry) date as YYYY-MM-DD"
+    it["status"] = it.get("status") or "active"
+    if it["kind"] == "document":
+        it["docType"] = doc_type(it.get("docType"))
+        return it, None
+    cyc = cycle_of(it.get("cycle"))
+    if cyc is None:
+        return None, "unknown cycle"
+    it["currency"] = it.get("currency") or settings.get("currency") or ""
+    a = amount_of(it.get("amount"))
+    it["amount"] = a if a is not None else None
+    if cyc[0] == "months":
+        it["dueDay"] = int(it.get("dueDay") or parse_date(it["due"]).day)
+    return it, cyc
+
+
+def mark_paid(it, cyc, on):
+    """A bill was paid on `on`: record it and move to the next due date (a one-off becomes paid)."""
+    it["lastPaid"] = on.isoformat()
+    if cyc[0] == "once":
+        it["status"] = "paid"
+    else:
+        it["due"] = step(parse_date(it["due"]), cyc, it.get("dueDay") or parse_date(it["due"]).day).isoformat()
+    return it
+
+
+def build(data, today, days):
+    rows = data.get("items") if isinstance(data, dict) else data
+    settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+    remind_default = int(settings.get("remindDays") or 3)
+    out = {"today": today.isoformat(), "items": [], "overdue": [], "autopaid": [], "upcoming": [], "cash": {},
+           "documents": [], "remind": [], "skipped": []}
+    horizon = today + timedelta(days=days)
+
+    for raw in rows or []:
+        it, cyc = normalise(raw, settings)
+        if it is None:
+            out["skipped"].append({"name": (raw or {}).get("name"), "why": cyc})
+            continue
+        out["items"].append(it)
+        due = parse_date(it["due"])
+
+        if it["kind"] == "document":
+            if it["status"] not in LIVE_DOC:
+                continue
+            lead = int(it.get("leadDays") or LEAD[it["docType"]])
+            start_by = due - timedelta(days=lead)
+            it["startBy"] = start_by.isoformat()
+            left = (due - today).days
+            if it["status"] == "filed":
+                state = "filed-pending"
+            elif left < 0:
+                state = "expired"
+            elif today >= start_by:
+                state = "act-now"
+            elif (start_by - today).days <= PLAN_AHEAD:
+                state = "plan"
+            else:
+                continue
+            row = {"id": it["id"], "name": it["name"], "docType": it["docType"], "state": state,
+                   "expires": due.isoformat(), "daysLeft": left, "startBy": start_by.isoformat(),
+                   "startIn": (start_by - today).days}
+            if state == "filed-pending":
+                row["filedOn"] = it.get("filedOn")
+                row["atRisk"] = left <= 30  # still waiting with a month or less left
+            out["documents"].append(row)
+            if state in ("expired", "act-now") or (state == "filed-pending" and row["atRisk"]):
+                out["remind"].append({"id": it["id"], "name": it["name"], "why": state, "date": due.isoformat()})
+            continue
+
+        # Bills
+        if it["status"] != "active":
+            continue
+        anchor = it.get("dueDay") or due.day
+        if due < today and cyc[0] != "once" and it.get("autopay"):
+            times = 0
+            while due < today:
+                times += 1
+                it["lastPaid"] = due.isoformat()
+                due = step(due, cyc, anchor)
+            out["autopaid"].append({"id": it["id"], "name": it["name"], "on": it["lastPaid"], "times": times,
+                                    "amount": it["amount"], "currency": it["currency"]})
+            it["due"] = due.isoformat()
+        elif due < today:
+            out["overdue"].append({"id": it["id"], "name": it["name"], "due": due.isoformat(),
+                                   "daysLate": (today - due).days, "amount": it["amount"],
+                                   "currency": it["currency"], "payUrl": it.get("payUrl")})
+            out["remind"].append({"id": it["id"], "name": it["name"], "why": "overdue", "date": due.isoformat()})
+            c = out["cash"].setdefault(it["currency"], {"total": 0.0, "unknown": 0})
+            if it["amount"] is None:
+                c["unknown"] += 1
+            else:
+                c["total"] += it["amount"]
+            continue
+
+        remind_days = int(it.get("remindDays") if it.get("remindDays") is not None else remind_default)
+        d = due
+        first = True
+        while d <= horizon:
+            out["upcoming"].append({"id": it["id"], "name": it["name"], "date": d.isoformat(), "in": (d - today).days,
+                                    "amount": it["amount"], "currency": it["currency"],
+                                    "autopay": bool(it.get("autopay")), "category": it.get("category")})
+            c = out["cash"].setdefault(it["currency"], {"total": 0.0, "unknown": 0})
+            if it["amount"] is None:
+                c["unknown"] += 1
+            else:
+                c["total"] += it["amount"]
+            if first and (d - today).days <= remind_days:
+                out["remind"].append({"id": it["id"], "name": it["name"],
+                                      "why": "autopay" if it.get("autopay") else "due", "date": d.isoformat()})
+            first = False
+            if cyc[0] == "once":
+                break
+            d = step(d, cyc, anchor)
+
+    for c in out["cash"].values():
+        c["total"] = round(c["total"], 2)
+    out["upcoming"].sort(key=lambda u: (u["date"], u["name"]))
+    order = {"expired": 0, "act-now": 1, "filed-pending": 2, "plan": 3}
+    out["documents"].sort(key=lambda x: (order[x["state"]], x["expires"]))
+    out["overdue"].sort(key=lambda x: x["due"])
+    out["remind"].sort(key=lambda x: ({"overdue": 0, "expired": 1, "act-now": 2}.get(x["why"], 3), x["date"]))
+    return out
+
+
+def markdown(r, days):
+    lines = []
+    if r["overdue"]:
+        lines.append("**Overdue**")
+        for o in r["overdue"]:
+            amt = money(o["currency"], o["amount"]) if o["amount"] is not None else "amount varies"
+            lines.append(f"- {o['name']}: {amt}, due {o['due']} ({o['daysLate']} days late)")
+    if r["upcoming"]:
+        lines += [f"\n**Due in the next {days} days**", "", "| Date | Bill | Amount | |", "|---|---|---|---|"]
+        for u in r["upcoming"]:
+            amt = money(u["currency"], u["amount"]) if u["amount"] is not None else "varies"
+            when = "today" if u["in"] == 0 else ("tomorrow" if u["in"] == 1 else f"in {u['in']} days")
+            lines.append(f"| {u['date']} | {u['name']} | {amt} | {when}{' · autopay' if u['autopay'] else ''} |")
+        cash = "; ".join(money(c, v["total"]) + (f" + {v['unknown']} with no amount yet" if v["unknown"] else "")
+                         for c, v in r["cash"].items())
+        lines.append(f"\nCash needed{' (overdue included)' if r['overdue'] else ''}: {cash}.")
+    if r["documents"]:
+        lines.append("\n**Documents and renewals**")
+        for d in r["documents"]:
+            if d["state"] == "expired":
+                lines.append(f"- {d['name']}: EXPIRED on {d['expires']}.")
+            elif d["state"] == "act-now":
+                lines.append(f"- {d['name']}: expires {d['expires']} ({d['daysLeft']} days). Start the renewal now (start-by date was {d['startBy']}).")
+            elif d["state"] == "filed-pending":
+                risk = " Less than a month left: plan for a gap." if d["atRisk"] else ""
+                lines.append(f"- {d['name']}: renewal filed{' on ' + d['filedOn'] if d.get('filedOn') else ''}, waiting. Expires {d['expires']}.{risk}")
+            else:
+                lines.append(f"- {d['name']}: expires {d['expires']}. Start renewing by {d['startBy']} (in {d['startIn']} days).")
+    if r["autopaid"]:
+        lines.append("\n**Autopay since last check:** " + ", ".join(
+            f"{a['name']} on {a['on']}" for a in r["autopaid"]))
+    if r["skipped"]:
+        lines.append("\nSkipped: " + ", ".join(f"{x['name']} ({x['why']})" for x in r["skipped"]))
+    return "\n".join(lines).strip() or f"Nothing due in the next {days} days and no documents need attention."
+
+
+# ---------- calendar export ----------
+
+def _ics_text(s):
+    return str(s).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def ics(r, settings):
+    """An .ics file: each bill as a (recurring) all-day event with an alert, each document as start-by + expiry."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    remind_default = int(settings.get("remindDays") or 3)
+    ev = []
+
+    def event(uid, day, summary, alarm_days, rrule=None, desc=""):
+        e = ["BEGIN:VEVENT", f"UID:{uid}@bill-reminder", f"DTSTAMP:{stamp}",
+             f"DTSTART;VALUE=DATE:{day.strftime('%Y%m%d')}",
+             f"DTEND;VALUE=DATE:{(day + timedelta(days=1)).strftime('%Y%m%d')}",
+             f"SUMMARY:{_ics_text(summary)}"]
+        if rrule:
+            e.append(f"RRULE:{rrule}")
+        if desc:
+            e.append(f"DESCRIPTION:{_ics_text(desc)}")
+        e += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_ics_text(summary)}",
+              f"TRIGGER:-P{max(alarm_days, 0)}D" if alarm_days else "TRIGGER:PT9H", "END:VALARM", "END:VEVENT"]
+        ev.extend(e)
+
+    for it in r["items"]:
+        due = parse_date(it.get("due"))
+        if it["kind"] == "bill" and it["status"] == "active" and due:
+            cyc = cycle_of(it.get("cycle"))
+            rule = None
+            if cyc and cyc[0] == "months":
+                rule = f"FREQ=MONTHLY;INTERVAL={cyc[1]}"
+            elif cyc and cyc[0] == "days":
+                rule = f"FREQ=DAILY;INTERVAL={cyc[1]}" if cyc[1] % 7 else f"FREQ=WEEKLY;INTERVAL={cyc[1] // 7}"
+            amt = money(it["currency"], it["amount"]) if it.get("amount") is not None else ""
+            title = f"{it['name']} due" + (f" ({amt})" if amt else "") + (" · autopay" if it.get("autopay") else "")
+            rd = int(it.get("remindDays") if it.get("remindDays") is not None else remind_default)
+            event(f"bill-{it['id']}", due, title, rd, rule, it.get("payUrl") or "")
+        elif it["kind"] == "document" and it["status"] == "active" and due:
+            start = parse_date(it.get("startBy"))
+            if start and start > parse_date(r["today"]):
+                event(f"doc-{it['id']}-start", start, f"Start renewing: {it['name']} (expires {due.isoformat()})", 7)
+            event(f"doc-{it['id']}-expires", due, f"{it['name']} expires", 30)
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//bill-reminder-skill//EN", "CALSCALE:GREGORIAN",
+             "X-WR-CALNAME:Bills and renewals", *ev, "END:VCALENDAR"]
+    return "".join(_fold(l) + "\r\n" for l in lines)
+
+
+def _fold(line):
+    """RFC 5545: lines over 75 octets continue on the next line after a space."""
+    out, cur = [], ""
+    for ch in line:
+        if len((cur + ch).encode("utf-8")) > (75 if not out else 74):
+            out.append(cur)
+            cur = ""
+        cur += ch
+    out.append(cur)
+    return "\r\n ".join(out)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 1
+    today, days, md, path, paid, on, ics_path = date.today(), 30, False, None, None, None, None
+    it = iter(argv)
+    for a in it:
+        if a == "--today":
+            today = parse_date(next(it, "")) or today
+        elif a == "--days":
+            days = int(next(it, "30"))
+        elif a == "--md":
+            md = True
+        elif a == "--paid":
+            paid = next(it, None)
+        elif a == "--on":
+            on = parse_date(next(it, ""))
+        elif a == "--ics":
+            ics_path = next(it, None)
+        else:
+            path = a
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if paid:
+        rows = data.get("items") if isinstance(data, dict) else data
+        settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+        for i, raw in enumerate(rows):
+            item, cyc = normalise(raw, settings)
+            if item and item["id"] == paid and item["kind"] == "bill":
+                rows[i] = mark_paid(item, cyc, on or today)
+                print(json.dumps(rows[i], ensure_ascii=False, indent=1))
+                return 0
+        print(json.dumps({"error": f"no bill with id {paid}"}))
+        return 1
+    r = build(data, today, days)
+    if ics_path:
+        settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+        with open(ics_path, "w", encoding="utf-8", newline="") as f:
+            f.write(ics(r, settings))
+    print(markdown(r, days) if md else json.dumps(r, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

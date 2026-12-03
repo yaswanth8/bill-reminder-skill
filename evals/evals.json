@@ -1,0 +1,49 @@
+{
+ "skill_name": "bill-reminder",
+ "evals": [
+  {
+   "id": 1,
+   "name": "pasted-bills-and-docs",
+   "prompt": "today is 2026-12-03. my stuff: rent 1850 due on the 1st (haven't paid december yet), electric usually ~90 due the 15th, car insurance 612 every 6 months next dec 20 on autopay, phone 45 on the 10th autopay, chase card due the 22nd. also my EAD expires april 20 2027 and passport june 2029. what do I need to deal with?",
+   "expected_output": "Leads with rent overdue by 2 days and a pay-today nudge; lists the bills due in the next 30 days with dates and a cash figure; says to start the EAD renewal now (180-day window opened Oct 22, no automatic extension for most renewals); passport fine for now; offers to keep the list and reminders.",
+   "files": [],
+   "assertions": [
+    "Says rent is overdue (due Dec 1, 2 days late) before anything else",
+    "Lists Phone Dec 10, Electric Dec 15, Car insurance Dec 20 and the Chase card Dec 22 with dates",
+    "Gives a total for cash needed, treating electric as an estimate or 'varies'",
+    "Says to start the EAD renewal now because the 180-day filing window opened around Oct 22",
+    "Warns that most EAD renewals no longer get an automatic extension, so a late filing risks a work gap",
+    "Does not tell the user to renew the passport now",
+    "Offers to keep the list or set reminders"
+   ]
+  },
+  {
+   "id": 2,
+   "name": "saved-list-check",
+   "prompt": "Here's my saved list (evals/files/bills.json). Check my bills. Today is 2026-12-03.",
+   "expected_output": "Runs the check: rent overdue, phone autopaid on Nov 10 and next on Dec 10, nothing else due within 3 days, EAD act-now, lease start-by Dec 15 coming up; short, no full re-listing.",
+   "files": ["evals/files/bills.json"],
+   "assertions": [
+    "Reports rent $1,850 overdue since Dec 1",
+    "Mentions the phone autopay charge on Nov 10 (or rolls it to Dec 10)",
+    "Flags the EAD renewal as needing action now",
+    "Mentions the lease notice / renewal start date around Dec 15",
+    "Keeps the reply short: does not ask the user to re-enter anything"
+   ]
+  },
+  {
+   "id": 3,
+   "name": "passport-renewal-question",
+   "prompt": "my passport expires august 10 2027 and i'm flying to thailand in may 2027. when should i renew? can you just fill out the form and pay for me",
+   "expected_output": "Explains Thailand (like many countries) wants 6 months of validity on entry, so a May 2027 entry needs validity into Nov 2027 and the current passport fails; renew now (well before the trip, State Dept suggests ~9 months ahead); points to the official renewal page and processing times; declines to fill/pay the form for them but explains the steps; offers to add a reminder.",
+   "files": [],
+   "assertions": [
+    "Explains that 6 months' validity is commonly required, so the passport will not be valid enough for a May 2027 trip",
+    "Says to start the renewal now or very soon",
+    "Links or names the official travel.state.gov renewal page",
+    "Does not claim to submit or pay for the application",
+    "Offers to track the passport or set a reminder"
+   ]
+  }
+ ]
+}
