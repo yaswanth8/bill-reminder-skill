@@ -3,7 +3,9 @@
 
 Usage:
     python3 bills.py items.json [--today YYYY-MM-DD] [--days 30] [--md]
-    python3 bills.py items.json --paid ID [--on YYYY-MM-DD]     mark one bill paid, move it to its next due date
+    python3 bills.py items.json --paid ID [--on YYYY-MM-DD] [--amount 84.20]
+                                    mark one bill paid, move it to its next due date; --amount is kept in
+                                    history and flags a price change of more than 10% against the usual amount
     python3 bills.py items.json --ics reminders.ics             also write a calendar file with alerts
 
 items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds of item:
@@ -23,7 +25,8 @@ items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds 
      "status": "active",            # active | filed (renewal sent, waiting) | done | archived
      "filedOn": null, "notes": ""}
 
-settings (optional): {"currency": "USD", "remindDays": 3}
+settings (optional): {"currency": "USD", "remindDays": 3,
+                      "payday": {"cycle": "biweekly", "next": "2026-12-12"}}   # groups bills by paycheck
 
 Prints JSON (or Markdown with --md):
   items      every item, with recurring autopay bills rolled past today and startBy added to documents;
@@ -35,6 +38,9 @@ Prints JSON (or Markdown with --md):
   documents  documents that need attention: expired, act-now (inside the lead time), plan (lead time
              starts within 60 days) or filed-pending; soonest first
   remind     the short list a reminder should mention today: overdue, due within remindDays, act-now documents
+  paychecks  with settings.payday: the window split at each payday, with the bills each paycheck must cover
+  changes    bills whose last paid amount moved more than 10% from their usual amount
+  yearly     per currency: what the recurring bills with a known amount cost per year, by category
 
 Pure standard library, no network. Bad rows are reported under "skipped", never fatal.
 """
@@ -153,9 +159,28 @@ def normalise(raw, settings):
     return it, cyc
 
 
-def mark_paid(it, cyc, on):
+def usual(history, fallback=None):
+    vals = sorted(h["amount"] for h in history if amount_of(h.get("amount")) is not None)
+    return vals[len(vals) // 2] if vals else fallback
+
+
+def price_change(it):
+    """Last paid amount vs the usual (median of earlier payments, else the saved amount): >10% is a change."""
+    h = [x for x in it.get("history") or [] if amount_of(x.get("amount")) is not None]
+    if not h:
+        return None
+    last, base = h[-1]["amount"], usual(h[:-1], it.get("amount") if amount_of(it.get("amount")) is not None else None)
+    if not base or abs(last - base) <= 0.10 * base:
+        return None
+    return {"id": it["id"], "name": it["name"], "amount": last, "usual": base, "currency": it.get("currency", ""),
+            "pct": round((last - base) / base * 100), "on": h[-1].get("date")}
+
+
+def mark_paid(it, cyc, on, amount=None):
     """A bill was paid on `on`: record it and move to the next due date (a one-off becomes paid)."""
     it["lastPaid"] = on.isoformat()
+    if amount is not None:
+        it["history"] = ((it.get("history") or []) + [{"date": on.isoformat(), "amount": amount}])[-12:]
     if cyc[0] == "once":
         it["status"] = "paid"
     else:
@@ -168,7 +193,7 @@ def build(data, today, days):
     settings = (data.get("settings") if isinstance(data, dict) else None) or {}
     remind_default = int(settings.get("remindDays") or 3)
     out = {"today": today.isoformat(), "items": [], "overdue": [], "autopaid": [], "upcoming": [], "cash": {},
-           "documents": [], "remind": [], "skipped": []}
+           "documents": [], "remind": [], "skipped": [], "changes": [], "yearly": {}}
     horizon = today + timedelta(days=days)
 
     for raw in rows or []:
@@ -210,6 +235,15 @@ def build(data, today, days):
         # Bills
         if it["status"] != "active":
             continue
+        ch = price_change(it)
+        if ch:
+            out["changes"].append(ch)
+        if cyc[0] != "once" and it["amount"] is not None:
+            per_year = 365.0 / cyc[1] if cyc[0] == "days" else 12.0 / cyc[1]
+            y = out["yearly"].setdefault(it["currency"], {"total": 0.0, "byCategory": {}})
+            y["total"] += it["amount"] * per_year
+            cat = it.get("category") or "other"
+            y["byCategory"][cat] = round(y["byCategory"].get(cat, 0) + it["amount"] * per_year, 2)
         anchor = it.get("dueDay") or due.day
         if due < today and cyc[0] != "once" and it.get("autopay"):
             times = 0
@@ -254,12 +288,48 @@ def build(data, today, days):
 
     for c in out["cash"].values():
         c["total"] = round(c["total"], 2)
+    for y in out["yearly"].values():
+        y["total"] = round(y["total"], 2)
     out["upcoming"].sort(key=lambda u: (u["date"], u["name"]))
+    pay = paychecks(settings.get("payday"), today, horizon, out["upcoming"], out["overdue"])
+    if pay:
+        out["paychecks"] = pay
     order = {"expired": 0, "act-now": 1, "filed-pending": 2, "plan": 3}
     out["documents"].sort(key=lambda x: (order[x["state"]], x["expires"]))
     out["overdue"].sort(key=lambda x: x["due"])
     out["remind"].sort(key=lambda x: ({"overdue": 0, "expired": 1, "act-now": 2}.get(x["why"], 3), x["date"]))
     return out
+
+
+def paychecks(payday, today, horizon, upcoming, overdue):
+    """Split the window at each payday; each period lists the bills due before the next paycheck lands."""
+    if not isinstance(payday, dict):
+        return None
+    nxt, cyc = parse_date(payday.get("next")), cycle_of(payday.get("cycle") or "biweekly")
+    if not nxt or not cyc or cyc[0] == "once":
+        return None
+    anchor = nxt.day
+    while nxt <= today:
+        nxt = step(nxt, cyc, anchor)
+    bounds = [today]
+    while nxt <= horizon:
+        bounds.append(nxt)
+        nxt = step(nxt, cyc, anchor)
+    bounds.append(horizon + timedelta(days=1))
+    periods = []
+    for i in range(len(bounds) - 1):
+        a, b = bounds[i], bounds[i + 1]
+        rows = [u for u in upcoming if a <= parse_date(u["date"]) < b] + ([dict(o, date=o["due"]) for o in overdue] if i == 0 else [])
+        totals = {}
+        for u in rows:
+            t = totals.setdefault(u["currency"], {"total": 0.0, "unknown": 0})
+            if u["amount"] is None:
+                t["unknown"] += 1
+            else:
+                t["total"] = round(t["total"] + u["amount"], 2)
+        periods.append({"from": a.isoformat(), "to": (b - timedelta(days=1)).isoformat(), "payday": i > 0,
+                        "bills": [u["name"] for u in rows], "cash": totals})
+    return periods
 
 
 def markdown(r, days):
@@ -290,6 +360,17 @@ def markdown(r, days):
                 lines.append(f"- {d['name']}: renewal filed{' on ' + d['filedOn'] if d.get('filedOn') else ''}, waiting. Expires {d['expires']}.{risk}")
             else:
                 lines.append(f"- {d['name']}: expires {d['expires']}. Start renewing by {d['startBy']} (in {d['startIn']} days).")
+    if r.get("paychecks"):
+        lines.append("\n**By paycheck**")
+        for p in r["paychecks"]:
+            cash = "; ".join(money(c, v["total"]) + (f" + {v['unknown']} that varies" if v["unknown"] else "")
+                             for c, v in p["cash"].items()) or "nothing due"
+            label = f"Payday {p['from']}" if p["payday"] else "Before next payday"
+            lines.append(f"- {label} (to {p['to']}): {cash}" + (f" ({', '.join(p['bills'])})" if p["bills"] else ""))
+    if r["changes"]:
+        lines.append("\n**Price changes:** " + ", ".join(
+            f"{c['name']} {money(c['currency'], c['amount'])} is {'up' if c['pct'] > 0 else 'down'} {abs(c['pct'])}% from the usual {money(c['currency'], c['usual'])}"
+            for c in r["changes"]) + ".")
     if r["autopaid"]:
         lines.append("\n**Autopay since last check:** " + ", ".join(
             f"{a['name']} on {a['on']}" for a in r["autopaid"]))
@@ -362,7 +443,7 @@ def main(argv):
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 1
-    today, days, md, path, paid, on, ics_path = date.today(), 30, False, None, None, None, None
+    today, days, md, path, paid, on, ics_path, amount, yearly = date.today(), 30, False, None, None, None, None, None, False
     it = iter(argv)
     for a in it:
         if a == "--today":
@@ -375,6 +456,10 @@ def main(argv):
             paid = next(it, None)
         elif a == "--on":
             on = parse_date(next(it, ""))
+        elif a == "--amount":
+            amount = amount_of(next(it, ""))
+        elif a == "--yearly":
+            yearly = True
         elif a == "--ics":
             ics_path = next(it, None)
         else:
@@ -387,8 +472,9 @@ def main(argv):
         for i, raw in enumerate(rows):
             item, cyc = normalise(raw, settings)
             if item and item["id"] == paid and item["kind"] == "bill":
-                rows[i] = mark_paid(item, cyc, on or today)
-                print(json.dumps(rows[i], ensure_ascii=False, indent=1))
+                rows[i] = mark_paid(item, cyc, on or today, amount)
+                ch = price_change(rows[i])
+                print(json.dumps(dict(rows[i], priceChange=ch) if ch else rows[i], ensure_ascii=False, indent=1))
                 return 0
         print(json.dumps({"error": f"no bill with id {paid}"}))
         return 1
@@ -397,6 +483,11 @@ def main(argv):
         settings = (data.get("settings") if isinstance(data, dict) else None) or {}
         with open(ics_path, "w", encoding="utf-8", newline="") as f:
             f.write(ics(r, settings))
+    if yearly and md:
+        print("\n".join(f"Recurring bills cost {money(c, y['total'])} a year: " + ", ".join(
+            f"{k} {money(c, v)}" for k, v in sorted(y["byCategory"].items(), key=lambda kv: -kv[1])) + "."
+            for c, y in r["yearly"].items()) or "No recurring bills with a known amount.")
+        return 0
     print(markdown(r, days) if md else json.dumps(r, ensure_ascii=False, indent=1))
     return 0
 

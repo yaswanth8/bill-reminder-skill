@@ -318,6 +318,9 @@ label.check input { width: auto; height: auto }
     if (st === 'paid') meta.append(el('span', 'pill ok', 'paid'));
     if (st === 'archived') meta.append(el('span', 'pill mute', 'archived'));
     if (b.lastPaid) meta.append(el('span', null, 'paid ' + long(parse(b.lastPaid))));
+    const hist = (b.history || []).filter(h => isFinite(+h.amount));
+    if (hist.length) { const last = +hist[hist.length - 1].amount, prev = hist.slice(0, -1).map(h => +h.amount).sort((x, y) => x - y), base = prev.length ? prev[prev.length >> 1] : +b.amount;
+      meta.append(el('span', base && Math.abs(last - base) > base * 0.1 ? 'pill bad' : null, `last ${fmt(last, cur)}` + (base && Math.abs(last - base) > base * 0.1 ? ` (${last > base ? '+' : ''}${Math.round((last - base) / base * 100)}% vs usual)` : ''))) }
     who.append(meta);
     const cost = el('div', 'cost'); cost.append(el('b', null, fmt(amt(b), cur))); li.append(who, cost);
     if (!canWrite) return li;

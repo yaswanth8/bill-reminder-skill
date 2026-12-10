@@ -131,5 +131,38 @@ class Output(unittest.TestCase):
         self.assertTrue(re.search(r"TRIGGER:-P\dD", text))
 
 
+class NewInV11(unittest.TestCase):
+    def test_paid_amount_history_and_price_change(self):
+        path = write([{"id": "electric", "name": "Electric", "amount": "varies", "cycle": "monthly", "due": "2026-12-15",
+                       "history": [{"date": "2026-09-15", "amount": 80}, {"date": "2026-10-15", "amount": 84}, {"date": "2026-11-15", "amount": 82}]}])
+        item = json.loads(run(path, "--paid", "electric", "--on", "2026-12-14", "--amount", "121.40"))
+        self.assertEqual(item["history"][-1], {"date": "2026-12-14", "amount": 121.4})
+        self.assertEqual((item["priceChange"]["usual"], item["priceChange"]["pct"]), (82, 48))
+        r = report([dict(item, due="2027-01-15")])
+        self.assertEqual(r["changes"][0]["id"], "electric")
+        steady = json.loads(run(write([{"id": "rent", "name": "Rent", "amount": 1850, "cycle": "monthly", "due": "2026-12-01"}]),
+                                "--paid", "rent", "--amount", "1850"))
+        self.assertNotIn("priceChange", steady)
+
+    def test_paychecks_split_the_window(self):
+        items = [{"name": "Rent", "amount": 1850, "cycle": "monthly", "due": "2026-12-05"},
+                 {"name": "Phone", "amount": 45, "cycle": "monthly", "due": "2026-12-14"},
+                 {"name": "Card", "amount": 300, "cycle": "monthly", "due": "2026-12-28"}]
+        r = report(items, settings={"currency": "USD", "payday": {"cycle": "biweekly", "next": "2026-11-27"}})
+        p = r["paychecks"]
+        self.assertEqual([x["from"] for x in p], ["2026-12-03", "2026-12-11", "2026-12-25"])
+        self.assertEqual([x["cash"]["USD"]["total"] for x in p], [1850, 45, 300])
+        md = run(write(items, {"currency": "USD", "payday": {"cycle": "biweekly", "next": "2026-12-11"}}), "--today", "2026-12-03", "--md")
+        self.assertIn("Before next payday (to 2026-12-10): USD 1,850.00 (Rent)", md)
+
+    def test_yearly_cost(self):
+        items = [{"name": "Rent", "amount": 1000, "cycle": "monthly", "due": "2026-12-05", "category": "housing"},
+                 {"name": "Insurance", "amount": 600, "cycle": "every 6 months", "due": "2026-12-20", "category": "insurance"},
+                 {"name": "Electric", "amount": "varies", "cycle": "monthly", "due": "2026-12-15"}]
+        r = report(items)
+        self.assertEqual(r["yearly"]["USD"]["total"], 13200)
+        self.assertIn("13,200.00 a year", run(write(items), "--yearly", "--md", "--today", "2026-12-03"))
+
+
 if __name__ == "__main__":
     unittest.main()

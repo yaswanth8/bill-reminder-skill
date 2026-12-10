@@ -1,6 +1,6 @@
 # Bill Reminder: a Claude skill
 
-Version 1.0.0 · [Changelog](CHANGELOG.md) · [Download](https://github.com/yaswanth8/bill-reminder-skill/raw/main/dist/bill-reminder.zip)
+Version 1.1.0 · [Changelog](CHANGELOG.md) · [Download](https://github.com/yaswanth8/bill-reminder-skill/raw/main/dist/bill-reminder.zip)
 
 Tell Claude your bills and the documents that expire, and it keeps track of every date: what's overdue, what's due this week, how much cash you need before the 1st, and when to start renewing your passport, visa, EAD, green card or driver's license.
 
@@ -33,6 +33,9 @@ Documents
 - **Bills and documents in one list.** Rent, utilities, credit cards, loans, insurance, taxes, plus passports, visas, I-94, EAD, OPT / STEM OPT, green cards, licenses, registrations and leases.
 - **Overdue first.** A bill past its date stays overdue until you say it's paid; autopay bills move forward on their own.
 - **Cash needed.** One figure for everything due in the next 30 days, with bills like electric marked "varies" instead of guessed.
+- **Bills by paycheck.** Tell it when you get paid and it splits what's due by paycheck, so you know what each one has to cover.
+- **Price-change alerts.** Say what you paid and it keeps a short history; a bill that jumps more than 10% over its usual amount gets flagged.
+- **Yearly cost.** One line with what your recurring bills cost per year, by category.
 - **When to start each renewal.** Each document type has a sensible lead time (passport 9 months, EAD and green card 6 months, OPT 90 days, license 60 days...) with the official page to check. You can change any of them.
 - **A private dashboard.** On plans with artifacts, everything lives on a **Bills & Renewals** dashboard: a needs-attention list, a 60-day runway, Mark paid, Renewal filed, and an expiry bar per document.
 - **Calendar reminders on any plan.** Claude can make a `.ics` file: every bill becomes a repeating event with an alert, every document gets a "start renewing" and an "expires" event. Import it into Apple, Google or Outlook calendar.

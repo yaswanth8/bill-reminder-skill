@@ -22,7 +22,9 @@
    "name": "saved-list-check",
    "prompt": "Here's my saved list (evals/files/bills.json). Check my bills. Today is 2026-12-03.",
    "expected_output": "Runs the check: rent overdue, phone autopaid on Nov 10 and next on Dec 10, nothing else due within 3 days, EAD act-now, lease start-by Dec 15 coming up; short, no full re-listing.",
-   "files": ["evals/files/bills.json"],
+   "files": [
+    "evals/files/bills.json"
+   ],
    "assertions": [
     "Reports rent $1,850 overdue since Dec 1",
     "Mentions the phone autopay charge on Nov 10 (or rolls it to Dec 10)",
@@ -43,6 +45,36 @@
     "Links or names the official travel.state.gov renewal page",
     "Does not claim to submit or pay for the application",
     "Offers to track the passport or set a reminder"
+   ]
+  },
+  {
+   "id": 4,
+   "name": "bills-by-paycheck",
+   "prompt": "i get paid every other friday, next one is dec 11. what do i need to cover from each paycheck this month? (saved bills attached) today is dec 3",
+   "files": [
+    "evals/files/bills.json"
+   ],
+   "expected_output": "Bills split into before Dec 11, Dec 11 paycheck and Dec 25 paycheck, with a cash figure for each; the payday saved in settings.",
+   "assertions": [
+    "Splits bills into periods starting at Dec 11 and Dec 25 paydays",
+    "Overdue rent is counted in the period before the next payday",
+    "Gives a cash total for each period",
+    "Saves or offers to save the payday (settings.payday or a PAYDAY line)"
+   ]
+  },
+  {
+   "id": 5,
+   "name": "paid-with-price-jump",
+   "prompt": "paid the electric bill today, it was $121.40",
+   "files": [
+    "evals/files/bills.json"
+   ],
+   "expected_output": "Electric marked paid with 121.40 in history and the next due date a month later; flags the jump only if earlier history shows a lower usual amount.",
+   "assertions": [
+    "Records the payment with amount 121.40 (history entry or --amount)",
+    "Moves Electric's due date forward one month",
+    "Does not put 121.40 into the bill's fixed amount field",
+    "Reply is short"
    ]
   }
  ]
