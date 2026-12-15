@@ -1,11 +1,11 @@
 ---
 name: bill-reminder
-description: Keeps track of due dates for bills (rent, utilities, credit cards, loans, insurance, taxes) and expiry dates for documents and renewals (passport, visa, I-94, EAD, green card, driver's license, car registration, lease), warns ahead of time, says when to start a renewal, plans bills around paydays, flags bills that went up, and keeps a private dashboard plus calendar reminders. Use whenever the user lists bills or due dates, asks what's due this week or before payday, says they paid something, mentions a document or card expiring, asks when to renew a passport, EAD or license, wants payment or renewal reminders, or says "check my bills", even if they never say "bill reminder". Not for tracking spending, cancelling subscriptions, or legal advice on an immigration case.
+description: Keeps track of due dates for bills (rent, utilities, credit cards, loans, insurance, taxes) and expiry dates for documents and renewals (passport, visa, I-94, EAD, green card, driver's license, insurance, car registration, lease) for the whole family, keeps a document vault (whose, where it's kept), builds an immigration timeline with milestones, warns ahead of time, says when to start a renewal, plans bills around paydays, flags bills that went up, and keeps a private dashboard plus calendar reminders. Use whenever the user lists bills or due dates, asks what's due this week or before payday, says they paid something, mentions a document or card expiring, asks when to renew a passport, EAD or license, where a document is, or what's next in their immigration process, wants payment or renewal reminders, or says "check my bills", even if they never say "bill reminder". Not for tracking spending, cancelling subscriptions, or legal advice on an immigration case.
 ---
 
 # Bill Reminder
 
-Version: 1.1.0 · Source and updates: https://github.com/yaswanth8/bill-reminder-skill
+Version: 1.2.0 · Source and updates: https://github.com/yaswanth8/bill-reminder-skill
 
 One list of everything with a date on it: bills to pay and documents to renew. The job is that nothing is missed: what is overdue, what is due soon, how much cash that needs (and from which paycheck), and when to start each renewal.
 
@@ -21,13 +21,17 @@ Two rules. **Ask little**: read the pasted list, bill, screenshot or letter inst
 - **Renewal question**: "when should I renew my passport". Read `references/documents.md`, answer with a start-by date.
 - **Check**: "check my bills" or a scheduled run. Section 5.
 - **Yearly cost**: "what do my bills cost a year". `bills.py items.json --yearly --md`.
+- **Vault**: "what documents do we have", "where's my passport", "what expires for my wife". `bills.py items.json --vault --md`.
+- **Timeline**: "what's next for my green card", "I-140 got approved", "biometrics on the 8th". Save a milestone, then `bills.py items.json --timeline --md`.
 
 With nothing after `/bill-reminder`, open the saved list if there is one, else ask for their bills and any IDs or permits that expire, with dates.
 
 ## 2. Read the list
 
 - **Bill**: name, amount (or "varies"), currency, cycle (once, weekly, biweekly, monthly, quarterly, every 6 months, yearly), next due date, autopay, category (housing, utilities, credit-card, loan, insurance, phone/internet, tax, vehicle, education, medical, other). "Rent on the 1st" = monthly, due the next 1st.
-- **Document**: name, type (passport, visa, i-94, h1b, ead, opt, stem-opt, green-card, drivers-license, state-id, vehicle-registration, insurance, lease, professional-license, other), expiry date. For a US visa holder, the I-94 date (not the visa stamp) limits their stay.
+- **Document**: name, type (passport, visa, i-94, h1b, ead, opt, stem-opt, green-card, i-20, advance-parole, drivers-license, state-id, vehicle-registration, insurance, lease, professional-license, other), expiry date. For a US visa holder, the I-94 date (not the visa stamp) limits their stay.
+- **Vault details** (documents, optional): `holder` for a family member's document, `keptAt` for where it is kept, `dependsOn` for a dependent's document (H-4 EAD on the H-1B). Papers with no expiry go in without a date.
+- **Milestone**: an immigration step with a date (filed, approved, biometrics, interview, priority date): `kind: "milestone"`, `due`, `status` done or upcoming, `holder`, `notes`.
 - **Payday** (optional): if they mention when they get paid ("every other Friday, next on the 12th"), save it as `settings.payday = {"cycle": "biweekly", "next": "2026-12-12"}`.
 
 Ask only for what blocks a date (a missing due day or expiry), at most three short questions in one message. A missing amount is fine. Never ask for document numbers.
@@ -87,7 +91,7 @@ PAYDAY | biweekly | next 2026-12-12
 
 ## 5. Checking
 
-Load the saved list, run section 3, save rolled-forward records, and report only the `remind` list plus anything new: overdue, due within remindDays, documents expired / act-now / filed with a month or less left, new price changes, and autopay since last check (one line). Nothing to report on a scheduled run: one line ("Nothing due in 3 days. Next: Electric on Dec 15."). Push-notify overdue and due-tomorrow items if a PushNotification tool exists.
+Load the saved list, run section 3, save rolled-forward records, and report only the `remind` list plus anything new: overdue, due within remindDays, documents expired / act-now / filed with a month or less left, milestones in the next week, new price changes, and autopay since last check (one line). Nothing to report on a scheduled run: one line ("Nothing due in 3 days. Next: Electric on Dec 15."). Push-notify overdue and due-tomorrow items if a PushNotification tool exists.
 
 ## 6. Changes
 
@@ -100,8 +104,8 @@ Load the saved list, run section 3, save rolled-forward records, and report only
 
 | File | When |
 |---|---|
-| `references/documents.md` | when/how to renew a passport, visa, I-94, EAD, green card, license |
+| `references/documents.md` | when/how to renew a passport, visa, I-94, EAD, green card, license; vault, renewal kits, timeline and clash rules |
 | `references/scheduling.md` | daily reminders |
-| `scripts/bills.py` | overview, paychecks, price changes, yearly cost, paid, calendar file |
+| `scripts/bills.py` | overview, paychecks, price changes, yearly cost, paid, vault, timeline, calendar file |
 | `scripts/check_update.py` | update check |
 | `assets/bills.html` | first dashboard publish |

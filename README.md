@@ -37,6 +37,8 @@ Documents
 - **Price-change alerts.** Say what you paid and it keeps a short history; a bill that jumps more than 10% over its usual amount gets flagged.
 - **Yearly cost.** One line with what your recurring bills cost per year, by category.
 - **When to start each renewal.** Each document type has a sensible lead time (passport 9 months, EAD and green card 6 months, OPT 90 days, license 60 days...) with the official page to check. You can change any of them.
+- **Document vault for the family.** Each person's passport, visa, EAD, license and insurance, with where the original is kept. Birth certificates and other papers that never expire can go in too.
+- **Immigration timeline.** Log filings, approvals, biometrics and priority dates; get one dated list with the next step, and warnings when a passport runs out before a visa or I-94, or an H-4 EAD would outlive the H-1B it depends on.
 - **A private dashboard.** On plans with artifacts, everything lives on a **Bills & Renewals** dashboard: a needs-attention list, a 60-day runway, Mark paid, Renewal filed, and an expiry bar per document.
 - **Calendar reminders on any plan.** Claude can make a `.ics` file: every bill becomes a repeating event with an alert, every document gets a "start renewing" and an "expires" event. Import it into Apple, Google or Outlook calendar.
 - **Daily checks** where Claude can schedule tasks. Otherwise, just say "check my bills".

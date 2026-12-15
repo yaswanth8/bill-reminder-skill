@@ -7,6 +7,9 @@ Usage:
                                     mark one bill paid, move it to its next due date; --amount is kept in
                                     history and flags a price change of more than 10% against the usual amount
     python3 bills.py items.json --ics reminders.ics             also write a calendar file with alerts
+    python3 bills.py items.json --vault [--md]                  every document by person: expiry, state, where it is kept
+    python3 bills.py items.json --timeline [--holder NAME] [--md]
+                                    immigration documents and milestones in date order, with conflict warnings
 
 items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds of item:
 
@@ -23,7 +26,16 @@ items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds 
      "due": "2027-04-20",           # the expiry date
      "leadDays": 180,               # start this many days before; defaults by docType (see LEAD)
      "status": "active",            # active | filed (renewal sent, waiting) | done | archived
-     "filedOn": null, "notes": ""}
+     "filedOn": null, "notes": "",
+     "holder": "Priya",             # whose document (optional; default the user)
+     "keptAt": "home safe, blue folder",   # where the original or scan is (never the number itself)
+     "dependsOn": "h1b"}            # id of the document this one ends with (an H-4 EAD on the spouse's H-1B)
+  A document with no expiry (birth certificate, SSN card) may leave out "due": it is listed by --vault only.
+
+  A milestone (an immigration step with a date, past or coming):
+    {"id": "i140", "kind": "milestone", "name": "I-140 approved", "due": "2026-03-02",
+     "status": "done",              # done | upcoming
+     "holder": "Priya", "notes": "priority date 2024-05-10"}
 
 settings (optional): {"currency": "USD", "remindDays": 3,
                       "payday": {"cycle": "biweekly", "next": "2026-12-12"}}   # groups bills by paycheck
@@ -59,6 +71,8 @@ LEAD = {
     "ead": 180,                  # renewals can be filed 180 days ahead; most no longer get an automatic extension
     "opt": 90, "stem-opt": 90,   # STEM OPT can be filed up to 90 days before the OPT EAD ends
     "green-card": 180,           # I-90 within 6 months of expiry
+    "i-20": 90,                  # program end date: talk to the DSO about an extension or OPT before it
+    "advance-parole": 180,       # travel document; renewals take months
     "drivers-license": 60, "state-id": 60,
     "vehicle-registration": 30, "insurance": 30, "lease": 90,
     "professional-license": 60, "other": 30,
@@ -74,7 +88,11 @@ ALIASES = {"month": "monthly", "mo": "monthly", "annual": "yearly", "annually": 
 DOC_ALIASES = {"h-1b": "h1b", "h1-b": "h1b", "i94": "i-94", "greencard": "green-card", "pr card": "green-card",
                "dl": "drivers-license", "driver's license": "drivers-license", "drivers license": "drivers-license",
                "driving licence": "drivers-license", "work permit": "ead", "stem opt": "stem-opt",
-               "registration": "vehicle-registration", "car registration": "vehicle-registration"}
+               "registration": "vehicle-registration", "car registration": "vehicle-registration",
+               "i20": "i-20", "ap": "advance-parole", "travel document": "advance-parole", "h4": "status", "h-4": "status",
+               "l1": "status", "l-1": "status", "o1": "status", "o-1": "status", "f1": "i-20", "f-1": "i-20"}
+IMMIGRATION = {"passport", "visa", "i-94", "h1b", "status", "ead", "opt", "stem-opt", "green-card", "i-20", "advance-parole"}
+STAY = {"i-94", "h1b", "status", "visa", "i-20", "ead", "opt", "stem-opt", "advance-parole"}  # tied to a valid passport
 
 
 def cycle_of(raw):
@@ -138,12 +156,22 @@ def normalise(raw, settings):
     if not it.get("name"):
         return None, "needs a name"
     kind = str(it.get("kind") or ("document" if it.get("docType") or it.get("expires") else "bill")).lower()
-    it["kind"] = "document" if kind.startswith("doc") or kind in ("renewal", "expiry") else "bill"
+    it["kind"] = ("document" if kind.startswith("doc") or kind in ("renewal", "expiry") else
+                  "milestone" if kind in ("milestone", "event", "step") else "bill")
     it["id"] = it.get("id") or slug(it["name"])
     if not it.get("due") and it.get("expires"):
         it["due"] = it.pop("expires")
+    if not it.get("due") and it.get("date"):
+        it["due"] = it.pop("date")
+    if it["kind"] == "document" and not it.get("due"):
+        it["docType"] = doc_type(it.get("docType"))
+        it["status"] = it.get("status") or "active"
+        return it, None  # no expiry: kept for the vault only
     if not parse_date(it.get("due")):
         return None, "needs a due (or expiry) date as YYYY-MM-DD"
+    if it["kind"] == "milestone":
+        it["status"] = it.get("status") if it.get("status") in ("done", "upcoming", "archived") else "upcoming"
+        return it, None
     it["status"] = it.get("status") or "active"
     if it["kind"] == "document":
         it["docType"] = doc_type(it.get("docType"))
@@ -202,8 +230,14 @@ def build(data, today, days):
             out["skipped"].append({"name": (raw or {}).get("name"), "why": cyc})
             continue
         out["items"].append(it)
-        due = parse_date(it["due"])
+        due = parse_date(it.get("due"))
 
+        if it["kind"] == "milestone":
+            if it["status"] == "upcoming" and 0 <= (due - today).days <= max(remind_default, 7):
+                out["remind"].append({"id": it["id"], "name": it["name"], "why": "milestone", "date": due.isoformat()})
+            continue
+        if it["kind"] == "document" and not due:
+            continue
         if it["kind"] == "document":
             if it["status"] not in LIVE_DOC:
                 continue
@@ -379,6 +413,130 @@ def markdown(r, days):
     return "\n".join(lines).strip() or f"Nothing due in the next {days} days and no documents need attention."
 
 
+# ---------- document vault and immigration timeline ----------
+
+def doc_state(it, today):
+    due = parse_date(it.get("due"))
+    if it.get("status") in ("done", "archived"):
+        return it["status"]
+    if not due:
+        return "no expiry"
+    start = due - timedelta(days=int(it.get("leadDays") or LEAD[it["docType"]]))
+    if it.get("status") == "filed":
+        return "filed-pending"
+    if due < today:
+        return "expired"
+    if today >= start:
+        return "act-now"
+    return "plan" if (start - today).days <= PLAN_AHEAD else "ok"
+
+
+def conflicts(items, today):
+    """Dates that clash: a passport ending before a stay document, a dependent outliving what it depends on."""
+    docs = {i["id"]: i for i in items if i["kind"] == "document" and i.get("status") not in ("done", "archived")}
+    out = []
+    for d in docs.values():
+        due = parse_date(d.get("due"))
+        if not due or due < today:
+            continue
+        holder = d.get("holder") or ""
+        if d["docType"] in STAY:
+            for p in docs.values():
+                pd = parse_date(p.get("due"))
+                if p["docType"] == "passport" and (p.get("holder") or "") == holder and pd and pd < due:
+                    out.append({"id": d["id"], "with": p["id"], "kind": "passport-first",
+                                "text": f"{p['name']} expires {pd.isoformat()}, before {d['name']} ({due.isoformat()}). "
+                                        "An I-94 can be cut short to the passport date, and travel needs a valid passport: renew the passport first."})
+        dep = docs.get(d.get("dependsOn"))
+        dd = parse_date(dep.get("due")) if dep else None
+        if dd and dd < due:
+            out.append({"id": d["id"], "with": dep["id"], "kind": "depends",
+                        "text": f"{d['name']} depends on {dep['name']}, which ends {dd.isoformat()}: plan both renewals together."})
+    return out
+
+
+def vault(data, today):
+    rows = data.get("items") if isinstance(data, dict) else data
+    settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+    people = {}
+    for raw in rows or []:
+        it, _ = normalise(raw, settings)
+        if not it or it["kind"] != "document" or it.get("status") == "archived":
+            continue
+        due = parse_date(it.get("due"))
+        people.setdefault(it.get("holder") or "Me", []).append({
+            "id": it["id"], "name": it["name"], "docType": it["docType"], "expires": due.isoformat() if due else None,
+            "state": doc_state(it, today), "keptAt": it.get("keptAt") or "",
+            "startBy": (due - timedelta(days=int(it.get("leadDays") or LEAD[it["docType"]]))).isoformat() if due else None})
+    for v in people.values():
+        v.sort(key=lambda r: (r["expires"] is None, r["expires"] or ""))
+    items = [normalise(r, settings)[0] for r in rows or []]
+    return {"today": today.isoformat(), "people": people,
+            "noLocation": [r["name"] for v in people.values() for r in v if not r["keptAt"]],
+            "conflicts": conflicts([i for i in items if i], today)}
+
+
+def vault_md(v):
+    if not v["people"]:
+        return "No documents saved yet."
+    label = {"act-now": "start renewal now", "expired": "EXPIRED", "filed-pending": "renewal filed", "plan": "plan soon",
+             "ok": "fine", "no expiry": "no expiry", "done": "renewed"}
+    out = []
+    for who, docs in v["people"].items():
+        out += [f"**{who}**", "", "| Document | Expires | State | Kept at |", "|---|---|---|---|"]
+        out += [f"| {d['name']} | {d['expires'] or '-'} | {label.get(d['state'], d['state'])} | {d['keptAt'] or '?'} |" for d in docs]
+        out.append("")
+    if v["conflicts"]:
+        out += ["**Watch out**"] + [f"- {c['text']}" for c in v["conflicts"]] + [""]
+    if v["noLocation"]:
+        out.append(f"Where are these kept? {', '.join(v['noLocation'])}.")
+    return "\n".join(out).strip()
+
+
+def timeline(data, today, holder=None):
+    rows = data.get("items") if isinstance(data, dict) else data
+    settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+    items = [i for i in (normalise(r, settings)[0] for r in rows or []) if i]
+    if holder:
+        items = [i for i in items if (i.get("holder") or "").lower() == holder.lower()]
+    ev = []
+    for i in items:
+        due = parse_date(i.get("due"))
+        who = i.get("holder") or ""
+        if i["kind"] == "milestone" and i["status"] != "archived":
+            ev.append({"date": due.isoformat(), "what": i["name"], "holder": who, "type": "milestone",
+                       "done": i["status"] == "done" or due < today, "notes": i.get("notes", "")})
+        elif i["kind"] == "document" and i["docType"] in IMMIGRATION and due and i.get("status") not in ("done", "archived"):
+            start = due - timedelta(days=int(i.get("leadDays") or LEAD[i["docType"]]))
+            if i.get("status") == "filed":
+                if i.get("filedOn"):
+                    ev.append({"date": i["filedOn"], "what": f"{i['name']} renewal filed", "holder": who, "type": "filed", "done": True})
+            else:
+                ev.append({"date": start.isoformat(), "what": f"Start renewing {i['name']}", "holder": who, "type": "start-by",
+                           "done": False, "late": start < today})
+            ev.append({"date": due.isoformat(), "what": f"{i['name']} expires", "holder": who, "type": "expires", "done": due < today})
+    ev.sort(key=lambda e: (e["date"], e["what"]))
+    nxt = next((e for e in ev if not e["done"] and e["date"] >= today.isoformat()), None)
+    return {"today": today.isoformat(), "events": ev, "next": nxt, "conflicts": conflicts(items, today)}
+
+
+def timeline_md(t):
+    if not t["events"]:
+        return "No immigration documents or milestones saved yet."
+    out, marked = ["| Date | Step | Who |", "|---|---|---|"], False
+    for e in t["events"]:
+        if not marked and e["date"] >= t["today"]:
+            out.append(f"| **{t['today']}** | **today** | |")
+            marked = True
+        what = e["what"] + (" (overdue)" if e.get("late") else "") + (" ✓" if e["type"] in ("milestone", "filed") and e["done"] else "")
+        out.append(f"| {e['date']} | {what} | {e['holder']} |")
+    if t["next"]:
+        out += ["", f"Next: {t['next']['what']} on {t['next']['date']}."]
+    if t["conflicts"]:
+        out += [""] + [f"Watch out: {c['text']}" for c in t["conflicts"]]
+    return "\n".join(out)
+
+
 # ---------- calendar export ----------
 
 def _ics_text(s):
@@ -417,6 +575,8 @@ def ics(r, settings):
             title = f"{it['name']} due" + (f" ({amt})" if amt else "") + (" · autopay" if it.get("autopay") else "")
             rd = int(it.get("remindDays") if it.get("remindDays") is not None else remind_default)
             event(f"bill-{it['id']}", due, title, rd, rule, it.get("payUrl") or "")
+        elif it["kind"] == "milestone" and it["status"] == "upcoming" and due and due >= parse_date(r["today"]):
+            event(f"step-{it['id']}", due, it["name"], 7, None, it.get("notes") or "")
         elif it["kind"] == "document" and it["status"] == "active" and due:
             start = parse_date(it.get("startBy"))
             if start and start > parse_date(r["today"]):
@@ -444,6 +604,7 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 1
     today, days, md, path, paid, on, ics_path, amount, yearly = date.today(), 30, False, None, None, None, None, None, False
+    view, holder = None, None
     it = iter(argv)
     for a in it:
         if a == "--today":
@@ -460,12 +621,24 @@ def main(argv):
             amount = amount_of(next(it, ""))
         elif a == "--yearly":
             yearly = True
+        elif a in ("--vault", "--timeline"):
+            view = a[2:]
+        elif a == "--holder":
+            holder = next(it, None)
         elif a == "--ics":
             ics_path = next(it, None)
         else:
             path = a
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
+    if view == "vault":
+        v = vault(data, today)
+        print(vault_md(v) if md else json.dumps(v, ensure_ascii=False, indent=1))
+        return 0
+    if view == "timeline":
+        t = timeline(data, today, holder)
+        print(timeline_md(t) if md else json.dumps(t, ensure_ascii=False, indent=1))
+        return 0
     if paid:
         rows = data.get("items") if isinstance(data, dict) else data
         settings = (data.get("settings") if isinstance(data, dict) else None) or {}

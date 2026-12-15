@@ -139,6 +139,11 @@ label.check input { width: auto; height: auto }
     </div>
   </section>
 
+  <section aria-labelledby="h-tl" style="display:grid;gap:12px" id="tl-sec" hidden>
+    <h2 id="h-tl">Immigration timeline</h2>
+    <ul class="list" id="timeline"></ul>
+  </section>
+
   <section class="panel" aria-labelledby="h-add">
     <h2 id="h-add">Add</h2>
     <div class="kind" role="group" aria-label="What to add">
@@ -179,10 +184,10 @@ label.check input { width: auto; height: auto }
   const $ = (id) => document.getElementById(id);
   let db = null, items = [], settings = {}, canWrite = true, editing = null;
   // Same defaults as scripts/bills.py LEAD.
-  const LEAD = { passport: 270, visa: 90, 'i-94': 180, h1b: 180, status: 180, ead: 180, opt: 90, 'stem-opt': 90, 'green-card': 180,
+  const LEAD = { passport: 270, visa: 90, 'i-94': 180, h1b: 180, status: 180, ead: 180, opt: 90, 'stem-opt': 90, 'green-card': 180, 'i-20': 90, 'advance-parole': 180,
     'drivers-license': 60, 'state-id': 60, 'vehicle-registration': 30, insurance: 30, lease: 90, 'professional-license': 60, other: 30 };
   const DOC_LABEL = { passport: 'Passport', visa: 'Visa stamp', 'i-94': 'I-94', h1b: 'H-1B', status: 'Status / extension', ead: 'EAD', opt: 'OPT', 'stem-opt': 'STEM OPT',
-    'green-card': 'Green card', 'drivers-license': "Driver's license", 'state-id': 'State ID', 'vehicle-registration': 'Vehicle registration',
+    'green-card': 'Green card', 'i-20': 'I-20', 'advance-parole': 'Advance parole', 'drivers-license': "Driver's license", 'state-id': 'State ID', 'vehicle-registration': 'Vehicle registration',
     insurance: 'Insurance policy', lease: 'Lease', 'professional-license': 'Professional license', other: 'Other' };
   $('d-type').innerHTML = Object.keys(LEAD).map(k => `<option value="${k}">${DOC_LABEL[k]}</option>`).join('');
 
@@ -235,7 +240,8 @@ label.check input { width: auto; height: auto }
     if (x.status === 'filed') s = 'filed'; else if (left < 0) s = 'expired'; else if (t >= start) s = 'act'; else if (days(t, start) <= 60) s = 'plan';
     return { exp, start, lead, left, s };
   }
-  const bills = () => items.filter(i => i.kind !== 'document');
+  const bills = () => items.filter(i => !i.kind || i.kind === 'bill');
+  const milestones = () => items.filter(i => i.kind === 'milestone');
   const docs = () => items.filter(i => i.kind === 'document');
 
   function render() {
@@ -290,6 +296,24 @@ label.check input { width: auto; height: auto }
     $('bills').replaceChildren(...bl.map(billRow)); $('bills-empty').hidden = bl.length > 0;
     const dl = docs().slice().sort((a, b) => (['done', 'archived'].includes(a.status)) - (['done', 'archived'].includes(b.status)) || (parse(a.due) || 0) - (parse(b.due) || 0));
     $('docs').replaceChildren(...dl.map(docRow)); $('docs-empty').hidden = dl.length > 0;
+
+    // Immigration timeline: milestones plus immigration documents' start-by and expiry dates, by date
+    const IMM = ['passport', 'visa', 'i-94', 'h1b', 'status', 'ead', 'opt', 'stem-opt', 'green-card', 'i-20', 'i-797'];
+    const ev = milestones().map(m => ({ d: parse(m.due), t: m.name, s: [m.holder, m.status === 'done' ? 'done' : ''].filter(Boolean).join(' · '), done: m.status === 'done' }));
+    docs().filter(x => IMM.includes(x.docType) && !['done', 'archived'].includes(x.status)).forEach(x => {
+      const st = docState(x); if (!st) return;
+      if (x.status !== 'filed') ev.push({ d: st.start, t: `Start renewing ${x.name}`, s: x.holder || '', done: false });
+      else if (x.filedOn) ev.push({ d: parse(x.filedOn), t: `${x.name} renewal filed`, s: x.holder || '', done: true });
+      ev.push({ d: st.exp, t: `${x.name} expires`, s: x.holder || '', done: false });
+    });
+    const tl = ev.filter(e => e.d).sort((a, b) => a.d - b.d);
+    $('tl-sec').hidden = !milestones().length;
+    $('timeline').replaceChildren(...tl.map(e => {
+      const li = el('li', 'row' + (e.done || e.d < t ? ' dim' : '')), who = el('div', 'who');
+      who.append(el('div', 'name', e.t)); if (e.s) { const m = el('div', 'meta'); m.append(el('span', null, e.s)); who.append(m) }
+      const c = el('div', 'cost'); c.append(el('b', null, long(e.d))); c.append(el('span', null, e.d < t ? 'past' : `in ${days(t, e.d)} days`));
+      li.append(who, c); return li;
+    }));
   }
 
   function actions(li, x) {
@@ -343,6 +367,8 @@ label.check input { width: auto; height: auto }
     const who = el('div', 'who'); who.append(el('div', 'name', x.name));
     const meta = el('div', 'meta');
     meta.append(el('span', null, DOC_LABEL[x.docType] || 'Document'));
+    if (x.holder) meta.append(el('span', null, x.holder));
+    if (x.keptAt) meta.append(el('span', null, 'kept: ' + x.keptAt));
     if (st) {
       meta.append(el('span', null, 'start by ' + long(st.start)));
       const map = { expired: ['bad', 'expired'], act: ['warn', 'start now'], plan: ['', `start in ${days(t, st.start)} days`], ok: ['ok', 'fine for now'], filed: ['', x.filedOn ? 'filed ' + short(parse(x.filedOn)) : 'renewal filed'] };

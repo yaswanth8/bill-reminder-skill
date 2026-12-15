@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2026-12-15)
+- **Document vault**: documents can carry `holder` (a family member), `keptAt` (where the original or scan is) and `dependsOn`; papers with no expiry (birth certificate, SSN card) can be saved without a date. `bills.py --vault` lists every document by person with its state and location, and asks where unplaced ones are kept.
+- **Immigration timeline**: `kind: "milestone"` items (filed, approved, biometrics, interview, priority date). `bills.py --timeline [--holder NAME]` merges them with every immigration document's start-by, filed and expiry dates into one dated list with a "today" line and the next step. Upcoming milestones join reminders and the calendar file.
+- **Clash warnings**: a passport expiring before a visa, I-94, H-1B, EAD or I-20 of the same person, and a dependent document (H-4 EAD) dated past the document it depends on.
+- New document types `i-20` (90 days) and `advance-parole` (180 days); renewal kits in `references/documents.md`. The dashboard shows holder and location and an Immigration timeline section.
+- 3 new tests, 2 new evals.
+
 ## 1.1.0 (2026-12-10)
 - **Bills by paycheck**: save `settings.payday` (`{"cycle": "biweekly", "next": "2026-12-12"}`) and the overview splits the 30-day window at each payday with the cash each paycheck must cover.
 - **Price-change alerts**: `--paid ID --amount X` keeps a 12-payment `history`; a payment more than 10% off the usual amount is flagged in the overview, in `--paid` output, and on the dashboard.

@@ -164,5 +164,43 @@ class NewInV11(unittest.TestCase):
         self.assertIn("13,200.00 a year", run(write(items), "--yearly", "--md", "--today", "2026-12-03"))
 
 
+class VaultAndTimeline(unittest.TestCase):
+    ITEMS = [
+        {"id": "pp", "name": "Passport (Priya)", "docType": "passport", "due": "2027-05-01", "holder": "Priya", "keptAt": "home safe"},
+        {"id": "h1b", "name": "H-1B approval", "docType": "h1b", "due": "2028-09-30", "holder": "Priya"},
+        {"id": "h4ead", "name": "H-4 EAD", "docType": "ead", "due": "2029-01-15", "holder": "Ravi", "dependsOn": "h1b"},
+        {"id": "bc", "name": "Birth certificate", "kind": "document", "docType": "other", "holder": "Ravi", "keptAt": "safe"},
+        {"id": "i140", "kind": "milestone", "name": "I-140 approved", "due": "2026-03-02", "status": "done", "holder": "Priya"},
+        {"id": "bio", "kind": "milestone", "name": "Biometrics appointment", "due": "2026-12-08", "holder": "Priya"},
+    ]
+
+    def test_vault_groups_and_conflicts(self):
+        v = json.loads(run(write(self.ITEMS), "--vault", "--today", "2026-12-03"))
+        self.assertEqual(sorted(v["people"]), ["Priya", "Ravi"])
+        bc = next(d for d in v["people"]["Ravi"] if d["id"] == "bc")
+        self.assertEqual((bc["state"], bc["expires"]), ("no expiry", None))
+        kinds = {(c["id"], c["kind"]) for c in v["conflicts"]}
+        self.assertIn(("h1b", "passport-first"), kinds)
+        self.assertIn(("h4ead", "depends"), kinds)
+        self.assertIn("H-1B approval", v["noLocation"])
+        self.assertIn("Kept at", run(write(self.ITEMS), "--vault", "--md", "--today", "2026-12-03"))
+
+    def test_timeline_order_and_next(self):
+        t = json.loads(run(write(self.ITEMS), "--timeline", "--holder", "priya", "--today", "2026-12-03"))
+        dates = [e["date"] for e in t["events"]]
+        self.assertEqual(dates, sorted(dates))
+        self.assertEqual(t["events"][0]["what"], "I-140 approved")
+        self.assertEqual(t["next"]["what"], "Biometrics appointment")
+        self.assertTrue(all(e["holder"] == "Priya" for e in t["events"]))
+        md = run(write(self.ITEMS), "--timeline", "--md", "--today", "2026-12-03")
+        self.assertIn("**today**", md)
+
+    def test_milestone_reminds_and_bills_unaffected(self):
+        r = report(self.ITEMS + [{"name": "Rent", "amount": 10, "cycle": "monthly", "due": "2026-12-20"}])
+        self.assertIn(("bio", "milestone"), {(x["id"], x["why"]) for x in r["remind"]})
+        self.assertEqual([u["name"] for u in r["upcoming"]], ["Rent"])
+        self.assertFalse(r["skipped"])
+
+
 if __name__ == "__main__":
     unittest.main()
