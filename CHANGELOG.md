@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 (2026-12-24)
+- **Will it last until payday?** `bills.py --balance 1200` runs the balance through every bill and payday and shows the lowest point, the day it falls short, and by how much.
+- **Debt payoff order**: `--payoff --extra 200` compares paying the highest rate first, the smallest balance first, and minimums only, with months and interest for each.
+- **Fixed**: calendar reminders for bills due on the 29th to 31st skipped shorter months. They now land on the last day.
+- New tests, 1 new eval; README version line corrected.
+
 ## 1.2.0 (2026-12-15)
 - **Document vault**: documents can carry `holder` (a family member), `keptAt` (where the original or scan is) and `dependsOn`; papers with no expiry (birth certificate, SSN card) can be saved without a date. `bills.py --vault` lists every document by person with its state and location, and asks where unplaced ones are kept.
 - **Immigration timeline**: `kind: "milestone"` items (filed, approved, biometrics, interview, priority date). `bills.py --timeline [--holder NAME]` merges them with every immigration document's start-by, filed and expiry dates into one dated list with a "today" line and the next step. Upcoming milestones join reminders and the calendar file.

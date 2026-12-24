@@ -1,6 +1,6 @@
 # Bill Reminder: a Claude skill
 
-Version 1.1.0 · [Changelog](CHANGELOG.md) · [Download](https://github.com/yaswanth8/bill-reminder-skill/raw/main/dist/bill-reminder.zip)
+Version 1.3.0 · [Changelog](CHANGELOG.md) · [Download](https://github.com/yaswanth8/bill-reminder-skill/raw/main/dist/bill-reminder.zip)
 
 Tell Claude your bills and the documents that expire, and it keeps track of every date: what's overdue, what's due this week, how much cash you need before the 1st, and when to start renewing your passport, visa, EAD, green card or driver's license.
 
@@ -30,6 +30,8 @@ Documents
 - Lease ends Mar 15, 2027. Decide by Dec 15 (most leases need 30 to 60 days' notice).
 ```
 
+- **Will my balance last?** "I have $1,200 until payday" gets a yes or no, the lowest point, and which bill would fall short.
+- **Which debt first?** Compares highest-rate-first with smallest-first, with the months and interest each one takes.
 - **Bills and documents in one list.** Rent, utilities, credit cards, loans, insurance, taxes, plus passports, visas, I-94, EAD, OPT / STEM OPT, green cards, licenses, registrations and leases.
 - **Overdue first.** A bill past its date stays overdue until you say it's paid; autopay bills move forward on their own.
 - **Cash needed.** One figure for everything due in the next 30 days, with bills like electric marked "varies" instead of guessed.

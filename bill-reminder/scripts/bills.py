@@ -10,6 +10,11 @@ Usage:
     python3 bills.py items.json --vault [--md]                  every document by person: expiry, state, where it is kept
     python3 bills.py items.json --timeline [--holder NAME] [--md]
                                     immigration documents and milestones in date order, with conflict warnings
+    python3 bills.py items.json --balance 1200 [--keep 200] [--days 30] [--md]
+                                    will the money last: running balance through each bill and payday
+    python3 bills.py items.json --payoff [--extra 200] [--md]
+                                    debt payoff order for bills with "balance" and "apr": highest rate first
+                                    against smallest balance first, with months and interest for each
 
 items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds of item:
 
@@ -19,6 +24,7 @@ items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds 
      "due": "2026-12-01",           # the next date it is due
      "autopay": false,              # true: it pays itself, so a past date just rolls forward
      "category": "housing", "remindDays": 5, "lastPaid": "2026-11-01", "payUrl": "https://..."}
+  A credit card or loan can add "balance": 3200, "apr": 24.9, "minPayment": 95 (default: amount) for --payoff.
   amount may be missing or "varies" (a utility bill): it is still tracked, just not summed.
 
   A document or renewal (something that expires and takes time to renew):
@@ -38,7 +44,8 @@ items.json is a list of items or {"items": [...], "settings": {...}}. Two kinds 
      "holder": "Priya", "notes": "priority date 2024-05-10"}
 
 settings (optional): {"currency": "USD", "remindDays": 3,
-                      "payday": {"cycle": "biweekly", "next": "2026-12-12"}}   # groups bills by paycheck
+                      "payday": {"cycle": "biweekly", "next": "2026-12-12", "amount": 2100}}
+                      # groups bills by paycheck; amount (take-home) is used by --balance only
 
 Prints JSON (or Markdown with --md):
   items      every item, with recurring autopay bills rolled past today and startBy added to documents;
@@ -537,6 +544,140 @@ def timeline_md(t):
     return "\n".join(out)
 
 
+# ---------- cash flow and debt payoff ----------
+
+def cash_flow(r, settings, balance, keep, days):
+    """Walk the window day by day: overdue bills first, then paydays before bills on the same day."""
+    today = parse_date(r["today"])
+    horizon = today + timedelta(days=days)
+    pay = settings.get("payday") if isinstance(settings.get("payday"), dict) else {}
+    income = amount_of(pay.get("amount"))
+    cur = settings.get("currency") or next((u["currency"] for u in r["overdue"] + r["upcoming"]), "")
+    ev = [(r["today"], 1, o["name"] + " (overdue)", -o["amount"] if o["amount"] is not None else None, o["currency"]) for o in r["overdue"]]
+    ev += [(u["date"], 1, u["name"], -u["amount"] if u["amount"] is not None else None, u["currency"]) for u in r["upcoming"]]
+    nxt, cyc = parse_date(pay.get("next")), cycle_of(pay.get("cycle") or "biweekly")
+    if income and nxt and cyc and cyc[0] != "once":
+        anchor = nxt.day
+        while nxt <= today:
+            nxt = step(nxt, cyc, anchor)
+        while nxt <= horizon:
+            ev.append((nxt.isoformat(), 0, "Payday", income, cur))
+            nxt = step(nxt, cyc, anchor)
+    ev.sort(key=lambda e: (e[0], e[1], e[2]))
+    bal, rows, unknown, other = balance, [], [], []
+    low, short = {"date": r["today"], "balance": balance}, None
+    for d, _, name, v, c in ev:
+        if v is None:
+            unknown.append(name)
+            continue
+        if c and cur and c != cur:
+            other.append(name)
+            continue
+        bal = round(bal + v, 2)
+        rows.append({"date": d, "what": name, "amount": v, "balance": bal})
+        if bal < low["balance"]:
+            low = {"date": d, "balance": bal}
+        if bal < keep and short is None:
+            short = {"date": d, "bill": name, "by": round(keep - bal, 2)}
+    return {"today": r["today"], "to": horizon.isoformat(), "currency": cur, "start": balance, "keep": keep, "rows": rows,
+            "end": bal, "lowest": low, "short": short, "spare": round(max(low["balance"] - keep, 0), 2),
+            "unknown": unknown, "otherCurrency": other}
+
+
+def cash_flow_md(f):
+    cur = f["currency"]
+    if f["short"]:
+        s = f["short"]
+        goal = f"below the {money(cur, f['keep'])} you want to keep" if f["keep"] else "below zero"
+        head = f"**Short on {s['date']}**: {s['bill']} takes the account {money(cur, s['by'])} {goal}. Lowest point: {money(cur, f['lowest']['balance'])} on {f['lowest']['date']}."
+    else:
+        head = f"**Covered to {f['to']}.** Lowest point: {money(cur, f['lowest']['balance'])} on {f['lowest']['date']}. Spare after bills: {money(cur, f['spare'])}."
+    out = [head]
+    if f["rows"]:
+        out += ["", "| Date | What | Amount | Balance |", "|---|---|---:|---:|"]
+        out += [f"| {x['date']} | {x['what']} | {'+' if x['amount'] > 0 else '-'}{money(cur, abs(x['amount']))} | {money(cur, x['balance'])} |" for x in f["rows"]]
+    if f["unknown"]:
+        out += ["", "Not counted (amount varies): " + ", ".join(sorted(set(f["unknown"]))) + "."]
+    if f["otherCurrency"]:
+        out += ["", "Not counted (another currency): " + ", ".join(sorted(set(f["otherCurrency"]))) + "."]
+    return "\n".join(out)
+
+
+def simulate(debts, extra, order):
+    """Pay every minimum, then put the rest of a fixed monthly budget on the first open debt in `order`."""
+    bal = {d["id"]: d["balance"] for d in debts}
+    budget = sum(d["min"] for d in debts) + extra
+    interest, months, done = 0.0, 0, []
+    while any(b > 0.005 for b in bal.values()):
+        months += 1
+        if months > 600:
+            return None
+        for d in debts:
+            i = bal[d["id"]] * d["apr"] / 1200
+            bal[d["id"]] += i
+            interest += i
+        left = budget
+        for d in debts:
+            p = min(d["min"], bal[d["id"]], left)
+            bal[d["id"]] -= p
+            left -= p
+        for d in sorted(debts, key=order):
+            p = min(left, bal[d["id"]])
+            bal[d["id"]] -= p
+            left -= p
+        for d in debts:
+            if bal[d["id"]] <= 0.005 and d["name"] not in [x["name"] for x in done]:
+                done.append({"name": d["name"], "month": months})
+    return {"months": months, "interest": round(interest, 2), "order": done}
+
+
+def payoff(items, extra):
+    debts, missing = [], []
+    for i in items:
+        b = amount_of(i.get("balance"))
+        if i["kind"] != "bill" or i.get("status") != "active" or not b or b <= 0:
+            continue
+        apr, low = amount_of(i.get("apr")), amount_of(i.get("minPayment"))
+        low = low if low is not None else i.get("amount")
+        if apr is None or not low:
+            missing.append({"name": i["name"], "needs": "apr" if apr is None else "minPayment"})
+            continue
+        debts.append({"id": i["id"], "name": i["name"], "balance": b, "apr": apr, "min": low, "currency": i.get("currency", "")})
+    if len({d["currency"] for d in debts}) > 1:
+        return {"error": "debts are in different currencies; plan one currency at a time", "missing": missing}
+    # Without extra money or rolling freed payments: each debt alone on its minimum.
+    alone = [simulate([d], 0, lambda x: 0) for d in debts]
+    return {"debts": debts, "extra": extra, "missing": missing, "currency": debts[0]["currency"] if debts else "",
+            "total": round(sum(d["balance"] for d in debts), 2), "monthly": round(sum(d["min"] for d in debts) + extra, 2),
+            "minimumOnly": {"months": max(a["months"] for a in alone), "interest": round(sum(a["interest"] for a in alone), 2)} if debts and all(alone) else None,
+            "highestRate": simulate(debts, extra, lambda d: (-d["apr"], d["balance"])) if debts else None,
+            "smallestFirst": simulate(debts, extra, lambda d: (d["balance"], -d["apr"])) if debts else None}
+
+
+def payoff_md(p):
+    if p.get("error"):
+        return p["error"]
+    ask = "Need: " + ", ".join(f"{m['needs']} for {m['name']}" for m in p["missing"]) + "." if p["missing"] else ""
+    if not p["debts"]:
+        return ask or "No debts saved. Give each card or loan a balance, APR and minimum payment."
+    cur = p["currency"]
+    out = [f"{money(cur, p['total'])} across {len(p['debts'])} debts, paying {money(cur, p['monthly'])} a month.", "",
+           "| Plan | Debt-free in | Interest |", "|---|---:|---:|"]
+    for label, k in (("Minimums only", "minimumOnly"), ("Highest rate first", "highestRate"), ("Smallest balance first", "smallestFirst")):
+        out.append(f"| {label} | {p[k]['months']} months | {money(cur, p[k]['interest'])} |" if p[k] else f"| {label} | never at this payment | - |")
+    h, s = p["highestRate"], p["smallestFirst"]
+    if h:
+        out += ["", "Pay-off order (highest rate first): " + ", ".join(f"{x['name']} (month {x['month']})" for x in h["order"]) + "."]
+        if s and s["interest"] - h["interest"] >= 1:
+            out.append(f"Highest rate first saves {money(cur, s['interest'] - h['interest'])} over smallest first; smallest first clears {s['order'][0]['name']} in month {s['order'][0]['month']}.")
+    else:
+        out += ["", "The payment does not cover the interest, so the balance grows. It needs a higher monthly amount or a lower rate."]
+    if ask:
+        out += ["", ask]
+    out += ["", "Assumes fixed rates and payments and no new charges."]
+    return "\n".join(out)
+
+
 # ---------- calendar export ----------
 
 def _ics_text(s):
@@ -569,6 +710,9 @@ def ics(r, settings):
             rule = None
             if cyc and cyc[0] == "months":
                 rule = f"FREQ=MONTHLY;INTERVAL={cyc[1]}"
+                anchor = int(it.get("dueDay") or due.day)
+                if anchor > 28:  # a plain monthly rule skips months without a 29th, 30th or 31st
+                    rule += f";BYMONTHDAY={','.join(str(d) for d in range(28, anchor + 1))};BYSETPOS=-1"
             elif cyc and cyc[0] == "days":
                 rule = f"FREQ=DAILY;INTERVAL={cyc[1]}" if cyc[1] % 7 else f"FREQ=WEEKLY;INTERVAL={cyc[1] // 7}"
             amt = money(it["currency"], it["amount"]) if it.get("amount") is not None else ""
@@ -604,7 +748,7 @@ def main(argv):
         print(__doc__)
         return 0 if argv else 1
     today, days, md, path, paid, on, ics_path, amount, yearly = date.today(), 30, False, None, None, None, None, None, False
-    view, holder = None, None
+    view, holder, balance, keep, extra = None, None, None, 0.0, 0.0
     it = iter(argv)
     for a in it:
         if a == "--today":
@@ -621,7 +765,13 @@ def main(argv):
             amount = amount_of(next(it, ""))
         elif a == "--yearly":
             yearly = True
-        elif a in ("--vault", "--timeline"):
+        elif a == "--balance":
+            view, balance = "balance", amount_of(next(it, ""))
+        elif a == "--keep":
+            keep = amount_of(next(it, "")) or 0.0
+        elif a == "--extra":
+            extra = amount_of(next(it, "")) or 0.0
+        elif a in ("--vault", "--timeline", "--payoff"):
             view = a[2:]
         elif a == "--holder":
             holder = next(it, None)
@@ -638,6 +788,15 @@ def main(argv):
     if view == "timeline":
         t = timeline(data, today, holder)
         print(timeline_md(t) if md else json.dumps(t, ensure_ascii=False, indent=1))
+        return 0
+    if view in ("balance", "payoff"):
+        settings = (data.get("settings") if isinstance(data, dict) else None) or {}
+        if view == "balance" and balance is None:
+            print("--balance needs the account balance, like --balance 1200", file=sys.stderr)
+            return 1
+        r = build(data, today, days)
+        res = cash_flow(r, settings, balance, keep, days) if view == "balance" else payoff(r["items"], extra)
+        print((cash_flow_md if view == "balance" else payoff_md)(res) if md else json.dumps(res, ensure_ascii=False, indent=1))
         return 0
     if paid:
         rows = data.get("items") if isinstance(data, dict) else data

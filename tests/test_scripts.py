@@ -201,6 +201,37 @@ class VaultAndTimeline(unittest.TestCase):
         self.assertEqual([u["name"] for u in r["upcoming"]], ["Rent"])
         self.assertFalse(r["skipped"])
 
+    def test_balance_finds_the_short_day(self):
+        items = [{"name": "Rent", "amount": 1000, "cycle": "monthly", "due": "2026-12-10"},
+                 {"name": "Car", "amount": 300, "cycle": "monthly", "due": "2026-12-15"},
+                 {"name": "Electric", "amount": "varies", "cycle": "monthly", "due": "2026-12-12"}]
+        st = {"currency": "USD", "payday": {"cycle": "biweekly", "next": "2026-12-12", "amount": 900}}
+        f = json.loads(run(write(items, st), "--balance", "900", "--today", "2026-12-03", "--days", "14"))
+        self.assertEqual((f["short"]["date"], f["short"]["by"]), ("2026-12-10", 100.0))
+        self.assertEqual((f["end"], f["unknown"]), (500.0, ["Electric"]))
+        ok = json.loads(run(write(items, st), "--balance", "1200", "--today", "2026-12-03", "--days", "14"))
+        self.assertIsNone(ok["short"])
+        self.assertEqual(ok["spare"], 200.0)
+        self.assertIn("Short on 2026-12-10", run(write(items, st), "--balance", "1200", "--keep", "250", "--md", "--today", "2026-12-03"))
+
+    def test_payoff_orders(self):
+        items = [{"name": "Card A", "amount": 60, "cycle": "monthly", "due": "2026-12-10", "balance": 2000, "apr": 28},
+                 {"name": "Card B", "amount": 30, "cycle": "monthly", "due": "2026-12-12", "balance": 500, "apr": 15},
+                 {"name": "Card C", "amount": 30, "cycle": "monthly", "due": "2026-12-12", "balance": 500}]
+        p = json.loads(run(write(items), "--payoff", "--extra", "150", "--today", "2026-12-03"))
+        self.assertLess(p["highestRate"]["interest"], p["smallestFirst"]["interest"])
+        self.assertLess(p["highestRate"]["months"], p["minimumOnly"]["months"])
+        self.assertEqual(p["smallestFirst"]["order"][0]["name"], "Card B")
+        self.assertEqual(p["missing"], [{"name": "Card C", "needs": "apr"}])
+        stuck = [{"name": "X", "amount": 10, "cycle": "monthly", "due": "2026-12-10", "balance": 5000, "apr": 30}]
+        self.assertIn("balance grows", run(write(stuck), "--payoff", "--md", "--today", "2026-12-03"))
+
+    def test_calendar_keeps_end_of_month_bills(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "b.ics"
+            run(write([{"name": "Rent", "amount": 5, "cycle": "monthly", "due": "2026-12-31"}]), "--ics", out, "--today", "2026-12-03")
+            self.assertIn("BYMONTHDAY=28,29,30,31;BYSETPOS=-1", out.read_text().replace("\n ", "").replace("\r", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
