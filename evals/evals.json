@@ -106,6 +106,21 @@
         "Names biometrics as the next step",
         "Does not state a USCIS processing time as fact"
       ]
+    },
+    {
+      "id": 8,
+      "name": "balance-until-payday",
+      "prompt": "I have 1200 in checking, will I make it to payday? I like to keep 200 in there",
+      "files": [
+        "evals/files/bills.json"
+      ],
+      "expected_output": "Runs --balance 1200 --keep 200, answers yes or no first, gives the lowest point and the bill that breaks it if short.",
+      "assertions": [
+        "Starts with a clear yes or no",
+        "States the lowest balance and its date",
+        "Names bills with unknown amounts as not counted",
+        "Does not save the bank balance"
+      ]
     }
   ]
 }
