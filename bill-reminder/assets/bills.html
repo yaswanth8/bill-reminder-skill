@@ -250,9 +250,10 @@ label.check input { width: auto; height: auto }
     const attn = [];
     let over = 0, week = 0, docsAct = 0; const cash = {}; const marks = [];
     for (const b of active) {
-      const d = dueOf(b); if (!d) continue; const cur = b.currency || settings.currency || 'USD';
+      let d = dueOf(b); if (!d) continue; const cur = b.currency || settings.currency || 'USD';
       const c = cycle(b.cycle), anchor = +b.dueDay || d.getDate();
-      if (d < t) { over++; attn.push({ cls: 'bad', t: `${b.name}: ${fmt(amt(b), cur)} was due ${short(d)}`, s: `${days(d, t)} days late`, k: 0, d }); (cash[cur] ??= { v: 0, u: 0 }); amt(b) == null ? cash[cur].u++ : cash[cur].v += amt(b); continue }
+      if (d < t) { over++; attn.push({ cls: 'bad', t: `${b.name}: ${fmt(amt(b), cur)} was due ${short(d)}`, s: `${days(d, t)} days late`, k: 0, d }); (cash[cur] ??= { v: 0, u: 0 }); amt(b) == null ? cash[cur].u++ : cash[cur].v += amt(b);
+        if (c[0] === 'o') continue; for (let i = 0; d < t && i < 600; i++) d = step(d, c, anchor) } // the next one is still coming
       if (days(t, d) <= 7) week++;
       if (days(t, d) <= remindDays(b)) attn.push({ cls: '', t: `${b.name}: ${fmt(amt(b), cur)} due ${days(t, d) === 0 ? 'today' : short(d)}`, s: b.autopay ? 'autopay: make sure the money is there' : `in ${days(t, d)} days`, k: 1, d });
       for (let x = d, i = 0; x && x <= h60 && i < 60; x = step(x, c, anchor), i++) {

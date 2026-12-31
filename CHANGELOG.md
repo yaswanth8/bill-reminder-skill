@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 (2026-12-31)
+- **Set aside**: `--set-aside` gives the monthly amount that covers every bill that isn't monthly (insurance, taxes, yearly fees) by its date.
+- **Even out paychecks**: `--smooth` names the due dates to ask to move so one paycheck doesn't carry everything. Rent, loans and taxes are never suggested.
+- **Fixed**: an overdue monthly bill hid its next due date, so the 30-day total and `--balance` could say you were covered when you were one rent short (script and dashboard); `remindDays: 0` was ignored; two bills with the same name shared one record; "$45" was not read as an amount.
+- Shorter instructions; 6 back-test cases in `tests/test_backtest.py`, 1 new eval.
+
 ## 1.3.0 (2026-12-24)
 - **Will it last until payday?** `bills.py --balance 1200` runs the balance through every bill and payday and shows the lowest point, the day it falls short, and by how much.
 - **Debt payoff order**: `--payoff --extra 200` compares paying the highest rate first, the smallest balance first, and minimums only, with months and interest for each.
