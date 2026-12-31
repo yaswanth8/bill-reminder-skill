@@ -12,6 +12,8 @@ Usage:
                                     immigration documents and milestones in date order, with conflict warnings
     python3 bills.py items.json --balance 1200 [--keep 200] [--days 30] [--md]
                                     will the money last: running balance through each bill and payday
+    python3 bills.py items.json --set-aside [--md]              what to save a month for the bills that don't come monthly
+    python3 bills.py items.json --smooth [--md]                 due dates to move so each paycheck carries a similar load
     python3 bills.py items.json --payoff [--extra 200] [--md]
                                     debt payoff order for bills with "balance" and "apr": highest rate first
                                     against smallest balance first, with months and interest for each
@@ -50,7 +52,8 @@ settings (optional): {"currency": "USD", "remindDays": 3,
 Prints JSON (or Markdown with --md):
   items      every item, with recurring autopay bills rolled past today and startBy added to documents;
              save these back so the dashboard stays current
-  overdue    bills past their due date and not marked paid (never rolled forward on their own)
+  overdue    bills past their due date and not marked paid (never rolled forward on their own);
+             "missed" counts the due dates that have passed. Later due dates still show in upcoming
   autopaid   autopay bills whose date passed since the last check (worth matching to the statement)
   upcoming   bill due dates within --days, soonest first (every occurrence, so weekly bills repeat)
   cash       per currency: overdue bills plus the bills in that window (items with no amount are counted in "unknown")
@@ -91,7 +94,9 @@ CYCLE_DAYS = {"weekly": 7, "biweekly": 14}
 ALIASES = {"month": "monthly", "mo": "monthly", "annual": "yearly", "annually": "yearly", "year": "yearly",
            "yr": "yearly", "week": "weekly", "fortnightly": "biweekly", "every 2 weeks": "biweekly",
            "every 3 months": "quarterly", "every 6 months": "semiannual", "half-yearly": "semiannual",
-           "every month": "monthly", "every year": "yearly", "one-time": "once", "one time": "once", "": "once"}
+           "every month": "monthly", "every year": "yearly", "every quarter": "quarterly", "4x a year": "quarterly", "four times a year": "quarterly", "twice a year": "semiannual",
+           "2x a year": "semiannual", "semi-annual": "semiannual", "every other week": "biweekly", "bi-weekly": "biweekly",
+           "every other month": "every 2 months", "one-time": "once", "one time": "once", "": "once"}
 DOC_ALIASES = {"h-1b": "h1b", "h1-b": "h1b", "i94": "i-94", "greencard": "green-card", "pr card": "green-card",
                "dl": "drivers-license", "driver's license": "drivers-license", "drivers license": "drivers-license",
                "driving licence": "drivers-license", "work permit": "ead", "stem opt": "stem-opt",
@@ -138,7 +143,7 @@ def parse_date(s):
 
 def amount_of(v):
     try:
-        return round(float(str(v).replace(",", "")), 2)
+        return round(float(re.sub(r"[$₹£€¥,\s]|\b[A-Z]{3}\b", "", str(v))), 2)
     except (TypeError, ValueError):
         return None
 
@@ -194,6 +199,21 @@ def normalise(raw, settings):
     return it, cyc
 
 
+def with_ids(data):
+    """Give every row its own id, so two cards both called "Visa" stay two bills."""
+    rows, seen = (data.get("items") if isinstance(data, dict) else data) or [], set()
+    for raw in rows:
+        if not isinstance(raw, dict) or not raw.get("name"):
+            continue
+        base = raw.get("id") or slug(raw["name"])
+        new, k = base, 2
+        while new in seen:
+            new, k = f"{base}-{k}", k + 1
+        seen.add(new)
+        raw["id"] = new
+    return data
+
+
 def usual(history, fallback=None):
     vals = sorted(h["amount"] for h in history if amount_of(h.get("amount")) is not None)
     return vals[len(vals) // 2] if vals else fallback
@@ -226,7 +246,7 @@ def mark_paid(it, cyc, on, amount=None):
 def build(data, today, days):
     rows = data.get("items") if isinstance(data, dict) else data
     settings = (data.get("settings") if isinstance(data, dict) else None) or {}
-    remind_default = int(settings.get("remindDays") or 3)
+    remind_default = int(settings["remindDays"]) if settings.get("remindDays") is not None else 3
     out = {"today": today.isoformat(), "items": [], "overdue": [], "autopaid": [], "upcoming": [], "cash": {},
            "documents": [], "remind": [], "skipped": [], "changes": [], "yearly": {}}
     horizon = today + timedelta(days=days)
@@ -295,8 +315,15 @@ def build(data, today, days):
             out["autopaid"].append({"id": it["id"], "name": it["name"], "on": it["lastPaid"], "times": times,
                                     "amount": it["amount"], "currency": it["currency"]})
             it["due"] = due.isoformat()
-        elif due < today:
-            out["overdue"].append({"id": it["id"], "name": it["name"], "due": due.isoformat(),
+        late = due < today
+        if late:
+            nxt, missed = due, 0
+            while nxt < today:
+                missed += 1
+                if cyc[0] == "once":
+                    break
+                nxt = step(nxt, cyc, anchor)
+            out["overdue"].append({"id": it["id"], "name": it["name"], "due": due.isoformat(), "missed": missed,
                                    "daysLate": (today - due).days, "amount": it["amount"],
                                    "currency": it["currency"], "payUrl": it.get("payUrl")})
             out["remind"].append({"id": it["id"], "name": it["name"], "why": "overdue", "date": due.isoformat()})
@@ -305,11 +332,13 @@ def build(data, today, days):
                 c["unknown"] += 1
             else:
                 c["total"] += it["amount"]
-            continue
+            if cyc[0] == "once":
+                continue
+            due = nxt  # the next one is coming whether or not this one was paid
 
         remind_days = int(it.get("remindDays") if it.get("remindDays") is not None else remind_default)
         d = due
-        first = True
+        first = not late  # already in the reminder as overdue
         while d <= horizon:
             out["upcoming"].append({"id": it["id"], "name": it["name"], "date": d.isoformat(), "in": (d - today).days,
                                     "amount": it["amount"], "currency": it["currency"],
@@ -379,7 +408,8 @@ def markdown(r, days):
         lines.append("**Overdue**")
         for o in r["overdue"]:
             amt = money(o["currency"], o["amount"]) if o["amount"] is not None else "amount varies"
-            lines.append(f"- {o['name']}: {amt}, due {o['due']} ({o['daysLate']} days late)")
+            lines.append(f"- {o['name']}: {amt}, due {o['due']} ({o['daysLate']} day{'s' if o['daysLate'] != 1 else ''} late)"
+                         + (f"; {o['missed']} due dates have passed, so check which were paid" if o["missed"] > 1 else ""))
     if r["upcoming"]:
         lines += [f"\n**Due in the next {days} days**", "", "| Date | Bill | Amount | |", "|---|---|---|---|"]
         for u in r["upcoming"]:
@@ -678,6 +708,95 @@ def payoff_md(p):
     return "\n".join(out)
 
 
+# ---------- set-aside and smoothing ----------
+
+def set_aside(items, today):
+    """Bills that come less often than monthly, as a steady monthly amount."""
+    out = {}
+    for i in items:
+        cyc = cycle_of(i.get("cycle")) if i["kind"] == "bill" else None
+        if not cyc or i.get("status") != "active" or i.get("amount") is None:
+            continue
+        months = cyc[1] if cyc[0] == "months" else cyc[1] / 30.4375 if cyc[0] == "days" else 0
+        if months <= 1.05:
+            continue
+        due = parse_date(i["due"])
+        left = max((due.year - today.year) * 12 + due.month - today.month, 1)
+        o = out.setdefault(i["currency"], {"perMonth": 0.0, "bills": []})
+        o["perMonth"] = round(o["perMonth"] + i["amount"] / months, 2)
+        o["bills"].append({"name": i["name"], "amount": i["amount"], "due": i["due"], "perMonth": round(i["amount"] / months, 2),
+                           "fromZero": round(i["amount"] / left, 2)})
+    for o in out.values():
+        o["bills"].sort(key=lambda b: b["due"])
+    return out
+
+
+def set_aside_md(s):
+    if not s:
+        return "Every bill with a known amount is monthly or more often, so there is nothing to set aside."
+    out = []
+    for c, o in s.items():
+        out += [f"Set aside {money(c, o['perMonth'])} a month for bills that don't come every month.", "",
+                "| Bill | Amount | Next due | A month | If nothing saved yet |", "|---|---:|---|---:|---:|"]
+        out += [f"| {b['name']} | {money(c, b['amount'])} | {b['due']} | {money(c, b['perMonth'])} | {money(c, b['fromZero'])} |" for b in o["bills"]]
+    return "\n".join(out)
+
+
+def smooth(r, settings, today):
+    """Two paychecks a month or more: which monthly bills to move so no paycheck carries too much."""
+    pay = settings.get("payday") if isinstance(settings.get("payday"), dict) else {}
+    nxt, cyc = parse_date(pay.get("next")), cycle_of(pay.get("cycle") or "biweekly")
+    if not nxt or not cyc or cyc[0] == "once" or (cyc[0] == "months") or cyc[1] > 16:
+        return {"error": "needs a payday that comes at least twice a month (settings.payday with cycle and next)"}
+    while nxt <= today:
+        nxt = step(nxt, cyc, nxt.day)
+    span = 2 if cyc[1] > 7 else 4
+    starts = [nxt + timedelta(days=cyc[1] * k) for k in range(span)]
+    end = starts[0] + timedelta(days=cyc[1] * span)
+    cur = settings.get("currency") or next((i["currency"] for i in r["items"] if i["kind"] == "bill"), "")
+    loads, movable = [0.0] * span, []
+    for i in r["items"]:
+        if i["kind"] != "bill" or i.get("status") != "active" or i.get("amount") is None or i["currency"] != cur:
+            continue
+        c, d = cycle_of(i.get("cycle")), parse_date(i["due"])
+        while d < starts[0] and c[0] != "once":
+            d = step(d, c, i.get("dueDay") or d.day)
+        while starts[0] <= d < end:
+            k = (d - starts[0]).days // cyc[1]
+            loads[k] = round(loads[k] + i["amount"], 2)
+            # Rent, mortgage, tax and loans rarely move; cards, utilities, phone and insurance usually can.
+            if c == ("months", 1) and (i.get("category") or "") not in ("housing", "tax", "loan") \
+                    and not re.search(r"\b(rent|mortgage|loan|tax(es)?|hoa)\b", i["name"], re.I):
+                movable.append({"id": i["id"], "name": i["name"], "amount": i["amount"], "k": k, "from": d.isoformat()})
+            if c[0] == "once":
+                break
+            d = step(d, c, i.get("dueDay") or d.day)
+    before, moves = loads[:], []
+    for _ in range(3):
+        hi, lo = loads.index(max(loads)), loads.index(min(loads))
+        gap = loads[hi] - loads[lo]
+        best = max((m for m in movable if m["k"] == hi and 0 < m["amount"] < gap), key=lambda m: min(m["amount"], gap - m["amount"]), default=None)
+        if not best or min(best["amount"], gap - best["amount"]) < 25:
+            break
+        loads[hi], loads[lo] = round(loads[hi] - best["amount"], 2), round(loads[lo] + best["amount"], 2)
+        movable.remove(best)
+        moves.append({"id": best["id"], "name": best["name"], "amount": best["amount"], "from": best["from"],
+                      "to": (starts[lo] + timedelta(days=min(3, cyc[1] - 1))).isoformat()})
+    return {"currency": cur, "paydays": [s.isoformat() for s in starts], "before": before, "after": loads, "moves": moves}
+
+
+def smooth_md(s):
+    if s.get("error"):
+        return s["error"][0].upper() + s["error"][1:] + "."
+    cur, show = s["currency"], lambda v: " / ".join(money(s["currency"], x) for x in v)
+    head = f"Bills per paycheck ({', '.join(s['paydays'])}): {show(s['before'])}."
+    if not s["moves"]:
+        return head + " No move would even that out by much."
+    return "\n".join([head, "", "Ask these companies to change the due date:"]
+                     + [f"- {m['name']} ({money(cur, m['amount'])}): from day {int(m['from'][8:])} to about day {int(m['to'][8:])}" for m in s["moves"]]
+                     + ["", f"Then each paycheck carries {show(s['after'])}. A change can take one or two cycles, so keep paying the old date until it is confirmed."])
+
+
 # ---------- calendar export ----------
 
 def _ics_text(s):
@@ -687,7 +806,7 @@ def _ics_text(s):
 def ics(r, settings):
     """An .ics file: each bill as a (recurring) all-day event with an alert, each document as start-by + expiry."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    remind_default = int(settings.get("remindDays") or 3)
+    remind_default = int(settings["remindDays"]) if settings.get("remindDays") is not None else 3
     ev = []
 
     def event(uid, day, summary, alarm_days, rrule=None, desc=""):
@@ -771,7 +890,7 @@ def main(argv):
             keep = amount_of(next(it, "")) or 0.0
         elif a == "--extra":
             extra = amount_of(next(it, "")) or 0.0
-        elif a in ("--vault", "--timeline", "--payoff"):
+        elif a in ("--vault", "--timeline", "--payoff", "--set-aside", "--smooth"):
             view = a[2:]
         elif a == "--holder":
             holder = next(it, None)
@@ -780,7 +899,7 @@ def main(argv):
         else:
             path = a
     with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+        data = with_ids(json.load(f))
     if view == "vault":
         v = vault(data, today)
         print(vault_md(v) if md else json.dumps(v, ensure_ascii=False, indent=1))
@@ -788,6 +907,11 @@ def main(argv):
     if view == "timeline":
         t = timeline(data, today, holder)
         print(timeline_md(t) if md else json.dumps(t, ensure_ascii=False, indent=1))
+        return 0
+    if view in ("set-aside", "smooth"):
+        r = build(data, today, days)
+        res = set_aside(r["items"], today) if view == "set-aside" else smooth(r, (data.get("settings") if isinstance(data, dict) else None) or {}, today)
+        print((set_aside_md if view == "set-aside" else smooth_md)(res) if md else json.dumps(res, ensure_ascii=False, indent=1))
         return 0
     if view in ("balance", "payoff"):
         settings = (data.get("settings") if isinstance(data, dict) else None) or {}

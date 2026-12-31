@@ -121,6 +121,18 @@
         "Names bills with unknown amounts as not counted",
         "Does not save the bank balance"
       ]
+    },
+    {
+      "id": 9,
+      "name": "late-rent-balance",
+      "prompt": "I still haven't paid december rent ($1000, due the 1st). it's dec 28 and I have $1500. am I ok?",
+      "expected_output": "Says no: the late rent and January 1 rent together need $2,000, so they are $500 short on January 1, and suggests what could move.",
+      "files": [],
+      "assertions": [
+        "Counts both the overdue rent and the January 1 rent",
+        "Says they are about $500 short on January 1",
+        "Mentions the late rent first"
+      ]
     }
   ]
 }

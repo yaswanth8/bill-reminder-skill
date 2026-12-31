@@ -35,7 +35,7 @@ class Bills(unittest.TestCase):
         r = report([{"name": "Rent", "amount": 1850, "cycle": "monthly", "due": "2026-12-01"}])
         self.assertEqual(r["overdue"][0]["daysLate"], 2)
         self.assertEqual(r["items"][0]["due"], "2026-12-01")
-        self.assertEqual(r["cash"]["USD"]["total"], 1850)
+        self.assertEqual(r["cash"]["USD"]["total"], 3700)  # the late one and January's
         self.assertEqual(r["remind"][0]["why"], "overdue")
 
     def test_autopay_rolls_forward(self):
